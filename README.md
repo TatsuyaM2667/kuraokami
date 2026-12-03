@@ -10,7 +10,7 @@
 
 *A tiny, fast, power-friendly, animation-focused GPU terminal emulator written in Odin.*
 
-📖 **[ドキュメント](docs/)**（入門から内部実装まで。`docs/` を静的サーバーで開くと React ドキュメント風のサイトになります）
+📖 **[ドキュメント](https://kuraokami.pages.dev/)**（入門から内部実装まで。ソースは [`docs/`](docs/)）
 
 </div>
 

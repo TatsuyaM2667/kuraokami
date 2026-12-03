@@ -1,0 +1,4 @@
+# Cloudflare Pages: the docs site (static, no build step). Deploy: bunx wrangler pages deploy
+name = "kuraokami"
+pages_build_output_dir = "docs"
+compatibility_date = "2026-12-01"

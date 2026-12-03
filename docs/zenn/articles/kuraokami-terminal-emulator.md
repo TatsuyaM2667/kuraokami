@@ -11,7 +11,7 @@ published: false
 **kuraokami**（くらおかみ）は、Odin で一から書いた GPU 描画のターミナルエミュレータです。この記事では「ターミナルとは何か」から始めて、VT パーサ、画面バッファとリフロー、Unicode の文字幅、フォントとシェーピング、GPU 描画、入力と IME、画像プロトコル、セキュリティ、そして複数の AI コーディングエージェントを管理する機能まで、実装の中身を順に解説します。
 
 - リポジトリ: https://github.com/TatsuyaM2667/kuraokami （GPL-3.0）
-- ドキュメント: リポジトリの `docs/`（入門から内部実装まで 30 ページ弱）
+- ドキュメント: https://kuraokami.pages.dev/ （入門から内部実装まで 30 ページ）
 
 :::message
 コードはすべて Odin です。外部ライブラリは SDL3・FreeType・fontconfig と、C で書かれたテキストシェーパー kb_text_shape だけ。C++ / Python / JVM には依存していません。バイナリは約 1.6 MB です。
