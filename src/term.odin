@@ -132,6 +132,7 @@ Term :: struct {
 	insert,
 	reverse,
 	sync_output: bool,
+	sync_since:  time.Tick, // mode 2026 is honored for at most 1 s (a program that dies mid-frame must not freeze the pane)
 	cursor_hidden:                                                                                              bool,
 	alt_scroll:                                                                                                 bool,
 	mouse_mode:                                                                                                 int, // 0, 1000, 1002, 1003
@@ -1143,6 +1144,7 @@ set_mode_private :: proc(t: ^Term, m: int, on: bool) {
 		t.bracketed = on
 	case 2026:
 		t.sync_output = on
+		if on do t.sync_since = time.tick_now()
 	}
 }
 

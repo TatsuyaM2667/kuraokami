@@ -6,6 +6,7 @@ import "core:math"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:time"
 import "core:thread"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -1672,7 +1673,8 @@ process_wake :: proc() {
 				sync.mutex_lock(&t.mu)
 				defer sync.mutex_unlock(&t.mu)
 				if t.exited do append(ctx.dead, n)
-				if t.dirty && ctx.visible && !t.sync_output do app.redraw = true
+				held := t.sync_output && time.duration_seconds(time.tick_since(t.sync_since)) < 1
+				if t.dirty && ctx.visible && !held do app.redraw = true
 				if t.title_changed {
 					t.title_changed = false
 					app.redraw = true
