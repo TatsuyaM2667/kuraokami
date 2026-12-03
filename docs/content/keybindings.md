@@ -1,0 +1,145 @@
+# キーバインドとアクション
+
+> [!LEARN]
+> - 既定のキー割り当て一覧
+> - キーを割り当て直す書式（トリガー・アクション・引数）
+> - kuraokami が受け取るキーと、プログラムに届くキーの境界
+
+## 既定の割り当て
+
+### コピー・貼り付け・選択
+
+| キー | アクション | 動作 |
+|---|---|---|
+| `Ctrl+Shift+C` | `copy` | 選択範囲をコピー |
+| `Ctrl+Shift+V` | `paste` | 貼り付け |
+| `Shift+Insert` | `paste_selection` | PRIMARY 選択（マウスで選んだもの）を貼り付け |
+| `Ctrl+Shift+A` | `select_all` | スクロールバックを含めてすべて選択 |
+
+### タブとペイン
+
+| キー | アクション | 動作 |
+|---|---|---|
+| `Ctrl+Shift+T` | `new_tab` | 新しいタブ（今のディレクトリで） |
+| `Ctrl+Shift+W` | `close_pane` | ペインを閉じる（最後のペインならタブを閉じる） |
+| `Ctrl+Shift+E` | `split_right` | 右に分割 |
+| `Ctrl+Shift+O` | `split_down` | 下に分割 |
+| `Ctrl+Alt+←/→/↑/↓` | `focus_left` など | 隣のペインへ |
+| `Ctrl+Shift+Alt+←/→/↑/↓` | `resize_left` など | 分割の境界を動かす |
+| `Ctrl+Shift+Alt+=` | `equalize_splits` | 分割を均等に |
+| `Ctrl+Tab` / `Ctrl+PageDown` / `Ctrl+Shift+→` | `next_tab` | 次のタブ |
+| `Ctrl+Shift+Tab` / `Ctrl+PageUp` / `Ctrl+Shift+←` | `prev_tab` | 前のタブ |
+| `Alt+1`〜`9` / `Ctrl+Shift+1`〜`9` | `goto_tab:N` | N 番目のタブ |
+
+### スクロールと検索
+
+| キー | アクション | 動作 |
+|---|---|---|
+| `Shift+PageUp` / `Ctrl+Shift+PageUp` | `scroll_page_up` | 1 ページ上へ |
+| `Shift+PageDown` / `Ctrl+Shift+PageDown` | `scroll_page_down` | 1 ページ下へ |
+| `Ctrl+Shift+Home` | `scroll_top` | いちばん上へ |
+| `Ctrl+Shift+End` | `scroll_bottom` | いちばん下へ |
+| `Ctrl+Shift+↑` | `prompt_prev` | 前のプロンプトへ（シェル統合が必要） |
+| `Ctrl+Shift+↓` | `prompt_next` | 次のプロンプトへ |
+| `Ctrl+Shift+F` | `search` | スクロールバックを検索 |
+| `Ctrl+Shift+K` | `clear_scrollback` | スクロールバックを消去 |
+
+### 表示とその他
+
+| キー | アクション | 動作 |
+|---|---|---|
+| `Ctrl+=` / `Ctrl+Shift+=` | `font_inc` | 文字を大きく |
+| `Ctrl+-` / `Ctrl+Shift+-` | `font_dec` | 文字を小さく |
+| `Ctrl+0` | `font_reset` | 元の大きさ |
+| `Ctrl+Shift+P` | `command_palette` | コマンドパレット |
+| `Ctrl+Shift+G` | `toggle_agents` | AI エージェントのサイドバー |
+| `Ctrl+Shift+J` | `agents_tile` | 全タブの AI エージェントを 1 つのタブに並べる |
+| `Ctrl+Shift+Z` | `toggle_zoom` | フォーカス中のペインを最大化 / 戻す（tmux の zoom） |
+| — | `collapse_agents` | サイドバーをアイコンだけに折りたたむ / 広げる |
+| `Ctrl+Shift+,` | `open_config` | 設定ファイルを開く |
+| `Ctrl+Shift+R` | `reload_config` | 設定を読み直す |
+| `F11` | `toggle_fullscreen` | フルスクリーン |
+
+macOS では、これに加えて `Cmd+C` `Cmd+V` `Cmd+T` `Cmd+W` `Cmd+D`（右に分割）`Cmd+Shift+D`（下に分割）`Cmd+F` `Cmd+=` `Cmd+-` `Cmd+0` `Cmd+,` `Cmd+K` が使えます。
+
+### マウス
+
+| 操作 | 動作 |
+|---|---|
+| ドラッグ | 選択（`copy-on-select` なら PRIMARY にもコピー） |
+| ダブルクリック / トリプルクリック | 単語 / 行を選択 |
+| 中クリック | PRIMARY 選択を貼り付け |
+| `Ctrl` + クリック | リンク（OSC 8・URL）を開く。`http(s)` `mailto` `file` など安全なスキームだけ |
+| `Ctrl` + ホバー | リンクの**本当の行き先**を画面下に表示（OSC 8 は見た目の文字と行き先を別にできるため） |
+| ホイール | スクロール（全画面アプリでは矢印キーとして送る） |
+| `Shift` + ドラッグ | マウスを使うアプリ（vim など）の中でも選択する |
+| プロンプト上をクリック | カーソルをそこへ移動（`cursor-click-to-move`） |
+
+## 割り当てを変える
+
+```ini title="~/.config/kuraokami/config"
+keybind = ctrl+t=new_tab              # 追加・上書き
+keybind = alt+enter=toggle_fullscreen
+keybind = ctrl+shift+e=unbind         # 既定を外す（Ctrl+Shift+E がアプリに届く）
+keybind = ctrl+1=goto_tab:1           # 引数付き
+```
+
+### トリガーの書式
+
+`修飾キー+修飾キー+キー`。大文字小文字は区別しません。
+
+| 修飾キー | 別名 |
+|---|---|
+| `ctrl` | `control` |
+| `shift` | — |
+| `alt` | `opt` `option` |
+| `super` | `cmd` `win` `logo` |
+
+キーの名前は SDL のキー名（`a` `F5` `Return` `Escape` `Tab` `Space` `Left` `PageUp` `Home` `Delete` …）に加えて、次の別名が使えます。
+
+| 別名 | キー | 別名 | キー |
+|---|---|---|---|
+| `enter` | Return | `esc` | Escape |
+| `equal` / `plus` | `=` | `minus` | `-` |
+| `comma` | `,` | `period` | `.` |
+| `slash` | `/` | `backslash` | `\` |
+| `semicolon` | `;` | `apostrophe` | `'` |
+| `grave` | `` ` `` | `pgup` / `pgdn` | PageUp / PageDown |
+
+> [!NOTE]
+> キーは**キーの位置ではなく、今のキーボード配列でそのキーが Shift なしで出す文字**で判定します（SDL の `unmodified` キーコード）。たとえば `ctrl+shift+equal` は「`=` を Shift なしで出すキー」と `Ctrl`・`Shift` の組み合わせです。US 配列では `=` キーですが、JIS 配列では `=` は `Shift+-` で出す文字なので、このトリガーには一致するキーがありません。JIS 配列で文字の拡大を `Ctrl+;`（`+` の刻印のキー）にしたいなら `keybind = ctrl+semicolon=font_inc` を足してください。トリガーには **Shift を押したときの文字（`+` `!` など）ではなく、押さないときの文字**を書いてください。ロシア語などラテン文字以外の配列では、文字キーは US 配列の位置のラテン文字として扱われます（`latin_letters`）。
+
+### アクション一覧
+
+| アクション | 説明 |
+|---|---|
+| `copy` `paste` `paste_selection` `select_all` | クリップボード |
+| `new_tab` `close_pane` `split_right` `split_down` | タブ・ペイン |
+| `focus_left` `focus_right` `focus_up` `focus_down` | ペインの移動 |
+| `resize_left` `resize_right` `resize_up` `resize_down` `equalize_splits` | 分割の大きさ |
+| `next_tab` `prev_tab` `goto_tab:N` | タブの移動 |
+| `scroll_page_up` `scroll_page_down` `scroll_top` `scroll_bottom` | スクロール |
+| `prompt_prev` `prompt_next` | プロンプトへジャンプ |
+| `font_inc` `font_dec` `font_reset` | 文字の大きさ |
+| `open_config` `reload_config` | 設定 |
+| `search` `clear_scrollback` | スクロールバック |
+| `toggle_fullscreen` `command_palette` `toggle_agents` `collapse_agents` | 表示 |
+| `agents_tile` `toggle_zoom` | エージェントを並べる・最大化 |
+| `unbind` | 既定の割り当てを外す |
+
+コマンドパレット（`Ctrl+Shift+P`）では、英語のアクション名でも検索できます（`split` で分割系が出る）。
+
+## kuraokami が受け取るキー、アプリに届くキー
+
+キーを押すと、kuraokami はまず割り当てを調べ、**一致すればアクションを実行して、アプリには送りません**。一致しなければ、キーをバイト列に変換して PTY に書き込みます。
+
+既定の割り当ては、なるべく**アプリと衝突しない**組み合わせ（`Ctrl+Shift+…`、`Ctrl+Alt+…`）を選んでいます。ターミナルの世界では `Ctrl+C`（中断）や `Ctrl+W`（単語削除）がアプリにとって重要なので、それらは奪いません。
+
+> [!PITFALL]
+> `Alt+1`〜`9` はタブ移動に使われるので、`Alt+数字` を使うアプリ（irssi、weechat など）では届きません。必要なら外してください。
+>
+> ```ini
+> keybind = alt+1=unbind
+> ```
+
+キーがどんなバイト列になるか（レガシーの xterm 方式と Kitty キーボードプロトコル）は、[キーボード・IME](#/input) で詳しく解説します。
