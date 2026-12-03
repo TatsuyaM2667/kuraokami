@@ -295,7 +295,7 @@ logo_anim_tick :: proc() -> i32 {
 		img: ^Image,
 	}
 	f := Find{}
-	for_leaves(current_tab().root, proc(n: ^Node, data: rawptr) {
+	for_leaves(view_root(current_tab()), proc(n: ^Node, data: rawptr) {
 			f := (^Find)(data)
 			if f.img != nil do return
 			t := n.term

@@ -418,6 +418,8 @@ test_agent_detection :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, agent_name_of("/usr/local/bin/opencode run"), "opencode")
 	testing.expect_value(tt, agent_name_of("git status"), "")
 	testing.expect_value(tt, agent_name_of("vim claude.md"), "") // the agent name as an argument is not an agent
+	testing.expect_value(tt, agent_name_of("cd ~/app && clear && claude --resume"), "claude")
+	testing.expect_value(tt, agent_name_of("echo claude | tee x"), "")
 
 	t := mk(40, 10)
 	defer {term_destroy(t); free(t)}
@@ -441,4 +443,37 @@ test_agent_detection :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, agent_state(t), Agent_State.Done)
 	feed(t, "\x1b]133;C\x07\x1b]2;ls\x07") // next command clears the finished agent
 	testing.expect_value(tt, agent_state(t), Agent_State.None)
+}
+
+@(test)
+test_pane_tree_tile_and_detach :: proc(tt: ^testing.T) {
+	// 4 leaves tiled 2x2, then detach two: the remaining leaf nodes must stay the same pointers
+	// (agents_tile detaches several leaves of one tree in a row) and the tree must stay consistent.
+	terms: [4]^Term
+	leaves: [4]^Node
+	for i in 0 ..< 4 {
+		terms[i] = mk(10, 3)
+		leaves[i] = new(Node)
+		leaves[i].term = terms[i]
+	}
+	defer for i in 0 ..< 4 {term_destroy(terms[i]); free(terms[i]); free(leaves[i])}
+	rows := [2]^Node{build_chain(leaves[0:2], true), build_chain(leaves[2:4], true)}
+	tab := Tab{}
+	tab.root = build_chain(rows[:], false)
+	tab.focus = leaves[1]
+	count :: proc(n: ^Node) -> int {return 1 if n.term != nil else count(n.a) + count(n.b)}
+	parents_ok :: proc(n: ^Node) -> bool {
+		if n.term != nil do return true
+		return n.a.parent == n && n.b.parent == n && parents_ok(n.a) && parents_ok(n.b)
+	}
+	testing.expect_value(tt, count(tab.root), 4)
+	testing.expect(tt, detach_leaf(&tab, leaves[0]))
+	testing.expect(tt, detach_leaf(&tab, leaves[1])) // its sibling was leaves[0]'s parent chain
+	testing.expect_value(tt, count(tab.root), 2)
+	testing.expect(tt, parents_ok(tab.root) && tab.root.parent == nil)
+	testing.expect(tt, contains_leaf(tab.root, leaves[2]) && contains_leaf(tab.root, leaves[3]))
+	testing.expect(tt, tab.focus == leaves[2] || tab.focus == leaves[3]) // focus left the detached pane
+	testing.expect(tt, detach_leaf(&tab, leaves[2]))
+	testing.expect(tt, tab.root == leaves[3])
+	testing.expect(tt, !detach_leaf(&tab, leaves[3])) // the only pane
 }
