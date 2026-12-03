@@ -10,6 +10,8 @@
 
 *A tiny, fast, power-friendly, animation-focused GPU terminal emulator written in Odin.*
 
+📖 **[ドキュメント](docs/)**（入門から内部実装まで。`docs/` を静的サーバーで開くと React ドキュメント風のサイトになります）
+
 </div>
 
 ![screenshot](assets/screenshot.png)
@@ -459,7 +461,7 @@ Linux（AMD Ryzen 7 7735HS / Radeon 680M、Wayland）での実測値:
 | パーサー単体 | 約 63 MB/秒 |
 | アイドル時 CPU（点滅停止後） | **0 tick / 5 秒** |
 | メモリ（RSS） | 約 94 MB（大半は Mesa の GL ドライバと fontconfig のキャッシュ） |
-| バイナリサイズ | 約 1.4 MB |
+| バイナリサイズ | 約 1.6 MB |
 
 省電力と速さのための工夫:
 - イベントを待つ間はブロックし、タイマーもポーリングもしない
@@ -500,7 +502,7 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib"
 
 パーサー、折り返しとスクロール、全角文字、代替画面とスクロール領域、リサイズ、リフロー、書記素クラスタ、Kitty graphics と Sixel、OSC、Kitty キーボードプロトコル、キーバインドと設定の読み込み、検索をカバーしています。
 
-デバッグ用: 環境変数 `KURAOKAMI_SHOT=/path/out.ppm` を付けて起動すると、毎フレームを PPM 画像に書き出します（GUI の自動確認用）。
+デバッグ用: 環境変数 `KURAOKAMI_SHOT=/path/out.png` を付けて起動すると、毎フレームを PNG 画像に書き出します（GUI の自動確認用）。
 
 ## セキュリティ
 
@@ -521,7 +523,6 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib"
 - macOS / Windows は実機未検証です（型チェックは通っています）。Windows はデスクトップ通知と Kitty の共有メモリ転送に未対応です。
 - 背景のぼかし（blur）は未対応です（コンポジター側のプロトコルが必要）。
 - 英数字だけの語はシェーパーを通さないため、`www` のような英字だけのリガチャは出ません（速度優先）。
-- 閉じたペインの端末状態はメモリを解放しません（読み取りスレッドとの競合を避けるため）。
 - 起動時の fastfetch は Unix 系のみです。
 
 ## ライセンスとクレジット

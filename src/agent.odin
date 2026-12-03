@@ -229,12 +229,15 @@ agent_tick :: proc() -> i32 {
 		app.redraw = true
 		if r.state == .Working do t.agent.work_since = app.now
 		seen := focused_win && r.tab == app.cur
-		if seen || !cfg.agent_notify do continue
+		// Same limit as other notifications: a program flipping OSC 7700 states must not spam the desktop.
+		if seen || !cfg.agent_notify || app.now - app.last_notify < 1 do continue
 		loc := r.detail if r.detail != "" else r.folder
 		if r.state == .Blocked {
 			notify(fmt.tprintf("⏸ %s: 入力を待っています", r.name), fmt.tprintf("タブ %d · %s", r.tab + 1, loc))
+			app.last_notify = app.now
 		} else if prev == .Working && r.state == .Idle && app.now - t.agent.work_since >= 8 {
 			notify(fmt.tprintf("✓ %s: 応答が終わりました", r.name), fmt.tprintf("タブ %d · %s", r.tab + 1, loc))
+			app.last_notify = app.now
 		}
 	}
 	if len(rows) != app.agent_count {
