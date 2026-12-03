@@ -266,7 +266,7 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 		case "agent-commands": cfg.agent_commands = strings.clone(v)
 		case "agent-notify": cfg.agent_notify = parse_bool(v)
 		case "agent-sidebar":
-			if v == "auto" || v == "always" || v == "never" do cfg.agent_sidebar = strings.clone(v)
+			if v == "auto" || v == "always" || v == "never" || v == "collapsed" do cfg.agent_sidebar = strings.clone(v)
 			else do bad = true
 		case "tab-bar":
 			if v == "always" || v == "auto" || v == "never" do cfg.tab_bar = strings.clone(v)

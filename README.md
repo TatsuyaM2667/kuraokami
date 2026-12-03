@@ -232,7 +232,7 @@ keybind = ctrl+shift+d=split_right
 | `cursor-click-to-move` | `true` | プロンプトの入力行をクリックでカーソル移動 |
 | `tab-bar` | `always` | ブラウザのようなタブバーを常に表示（`auto` で 2 枚以上のときだけ、`never` で非表示） |
 | `agent-commands` | `claude, opencode, agy, …` | AI エージェントとみなすコマンド名（カンマ区切り） |
-| `agent-sidebar` | `auto` | エージェント一覧サイドバー（`auto` で起動中だけ、`always`、`never`） |
+| `agent-sidebar` | `auto` | エージェント一覧サイドバー（`auto` で起動中だけ、`always`、`collapsed` で最初からアイコンだけに折りたたむ、`never`） |
 | `agent-notify` | `true` | 見ていないエージェントが入力待ち・応答完了になったら通知 |
 | `ui-font` | `Noto Sans CJK JP, Noto Sans, …` | タブバーの文字に使うプロポーショナルフォント（候補リスト） |
 | `ui-font-scale` | `0.9` | タブバーの文字の大きさ（端末の文字に対する倍率） |
@@ -287,6 +287,8 @@ Claude Code・opencode・Antigravity・Codex・Gemini CLI・aider などを **�
 | 🟢 終了 done | エージェントが終了した | シェル統合の OSC 133;D |
 
 - **サイドバー**（左、エージェント起動時に自動表示・`Ctrl+Shift+G` で切り替え）: 全タブのエージェントと状態・経過時間。クリックでそのペインへ移動
+- **折りたたみ**: サイドバー上部の `‹` / `›` で、Firefox の縦タブのようにアイコン（頭文字を状態の色で表示）だけの細い列に。アイコンにマウスを乗せると詳細を表示
+- **1 画面に並べる**（tmux 風）: `Ctrl+Shift+J` で全タブのエージェントを 1 つのタブにグリッド状に集める。`Ctrl+Shift+Z` でフォーカス中のペインを最大化 / 戻す
 - **タブの色付きの点**: そのタブでいちばん急ぎのエージェントの状態
 - **通知**: 見ていないタブのエージェントが入力待ちになった・長い作業を終えたとき
 - **制御 API**: ペインの中から `kuraokami ctl` で他のペイン/エージェントを操作（エージェント同士の連携に）
@@ -297,6 +299,8 @@ id=$(kuraokami ctl new-tab claude)     # 新しいタブでエージェントを
 kuraokami ctl submit $id "テストを直して"  # 指示を送る（貼り付け + Enter）
 kuraokami ctl wait $id idle 900          # 応答が終わるまで待つ
 kuraokami ctl read $id 60                # 画面の最後の 60 行を読む
+kuraokami ctl split $id right opencode   # 右に分割して別のエージェントを起動
+kuraokami ctl tile                       # 全エージェントを 1 つのタブに並べる
 ```
 
 ソケットは `$XDG_RUNTIME_DIR/kuraokami-<pid>.sock`（所有者のみ読み書き可、`0600`）で、各ペインには `KURAOKAMI_SOCKET` と `KURAOKAMI_PANE_ID` が渡されます。

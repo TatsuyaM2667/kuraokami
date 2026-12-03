@@ -61,6 +61,9 @@ ACTION_LABELS := [Action]string {
 	.Toggle_Fullscreen = "フルスクリーン切り替え",
 	.Command_Palette   = "",
 	.Toggle_Agents     = "エージェント一覧の表示 / 非表示",
+	.Collapse_Agents   = "エージェント一覧を折りたたむ / 広げる",
+	.Agents_Tile       = "AI エージェントを 1 つのタブに並べる",
+	.Toggle_Zoom       = "ペインを最大化 / 元に戻す",
 	.Unbind            = "",
 }
 

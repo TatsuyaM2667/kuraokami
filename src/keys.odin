@@ -43,6 +43,9 @@ Action :: enum u8 {
 	Toggle_Fullscreen,
 	Command_Palette,
 	Toggle_Agents,
+	Collapse_Agents,
+	Agents_Tile,
+	Toggle_Zoom,
 	Unbind,
 }
 
@@ -101,6 +104,8 @@ DEFAULT_BINDS := [?]string {
 	"ctrl+shift+k=clear_scrollback",
 	"ctrl+shift+p=command_palette",
 	"ctrl+shift+g=toggle_agents",
+	"ctrl+shift+j=agents_tile",
+	"ctrl+shift+z=toggle_zoom",
 	"f11=toggle_fullscreen",
 	"ctrl+shift+1=goto_tab:1",
 	"ctrl+shift+2=goto_tab:2",

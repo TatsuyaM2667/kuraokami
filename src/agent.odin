@@ -41,8 +41,15 @@ Agent :: struct {
 
 // ---------- detection (called by the parser on the PTY reader thread, with t.mu held) ----------
 
-// "claude", "npx @anthropic-ai/claude-code", "FOO=1 opencode run" -> agent name, or "".
+// "claude", "npx @anthropic-ai/claude-code", "FOO=1 opencode run", "cd app && claude" -> agent name, or "".
 agent_name_of :: proc(cmdline: string) -> string {
+	// Each command of a list or pipeline counts by its own first word.
+	seps := [?]string{"&&", "||", ";", "|", "&"}
+	segs, _ := strings.split_multi(cmdline, seps[:], context.temp_allocator)
+	if len(segs) > 1 {
+		for s in segs do if n := agent_name_of(s); n != "" do return n
+		return ""
+	}
 	wrappers := [?]string{"npx", "bunx", "pnpx", "pnpm", "yarn", "uvx", "env", "nice", "time", "command", "exec", "nohup", "dlx"}
 	for w in strings.fields(cmdline, context.temp_allocator) {
 		if strings.contains_rune(w, '=') || strings.has_prefix(w, "-") do continue
@@ -199,7 +206,8 @@ agent_sidebar_visible :: proc() -> bool {
 }
 
 agent_sidebar_w :: proc() -> int {
-	return 30 * fonts.cell_w if agent_sidebar_visible() else 0
+	if !agent_sidebar_visible() do return 0
+	return SIDEBAR_RAIL_CELLS * fonts.cell_w if app.agents_collapsed else 30 * fonts.cell_w
 }
 
 // Per frame/wake: update states, tab dots, sidebar visibility and notifications.
@@ -239,6 +247,12 @@ agent_tick :: proc() -> i32 {
 	return 1000 if active > 0 || len(app.ctl_waits) > 0 else -1
 }
 
+// Firefox-style vertical bar: expanded (name, state, folder, time) or collapsed to an icon rail
+// (state-colored initial per agent, details in a hover tooltip). The ‹ / › button at the top toggles.
+SIDEBAR_RAIL_CELLS :: 4
+
+agent_sidebar_header_h :: proc() -> f32 {return f32(fonts.ui_h) + 20}
+
 draw_agent_sidebar :: proc(w, h: int) {
 	sw := f32(agent_sidebar_w())
 	if sw <= 0 do return
@@ -249,39 +263,70 @@ draw_agent_sidebar :: proc(w, h: int) {
 	quad(&ren.ov, 0, top, sw, f32(h), alpha(0x000000, 0.22))
 	quad(&ren.ov, sw - 1, top, sw, f32(h), alpha(cfg.fg, 0.08))
 	rows := collect_agents()
-	y := top + 10
-	draw_ui_text(&ren.ov, cw, y, fmt.tprintf("エージェント  %d", len(rows)), alpha(cfg.fg, 0.6))
-	y += uh + 10
+	mx, my := app.mouse_px.x, app.mouse_px.y
+	// Header: title + collapse button (expanded), or just the expand button (collapsed).
+	hh := agent_sidebar_header_h()
+	btn := "›" if app.agents_collapsed else "‹"
+	bw := ui_text_width(btn)
+	bx := (sw - bw) / 2 if app.agents_collapsed else sw - cw - bw
+	on_btn := mx < sw && my >= top && my < top + hh && (app.agents_collapsed || mx >= bx - cw)
+	if on_btn do rounded_rect(&ren.ov, bx - cw * 0.6, top + 6, bx + bw + cw * 0.6, top + hh - 4, 6, alpha(cfg.fg, 0.12))
+	draw_ui_text(&ren.ov, bx, top + 10, btn, alpha(cfg.fg, 0.9 if on_btn else 0.55))
+	if !app.agents_collapsed do draw_ui_text(&ren.ov, cw, top + 10, fmt.tprintf("エージェント  %d", len(rows)), alpha(cfg.fg, 0.6))
+	y := top + hh
 	clear(&app.agent_hits)
 	if len(rows) == 0 {
-		draw_ui_text(&ren.ov, cw, y, "実行中のエージェントはありません", alpha(cfg.fg, 0.4))
+		if !app.agents_collapsed do draw_ui_text(&ren.ov, cw, y, "実行中のエージェントはありません", alpha(cfg.fg, 0.4))
 		return
 	}
-	row_h := uh * 2 + 14
+	tip: Maybe(Agent_Row)
+	tip_y: f32
+	row_h := uh * 2 + 14 if !app.agents_collapsed else uh * 1.6 + 10
 	for r in rows {
 		if y + row_h > f32(h) do break
 		current := r.tab == app.cur && current_tab().focus == r.node
-		hover := app.mouse_px.x < sw && app.mouse_px.y >= y && app.mouse_px.y < y + row_h
+		hover := mx < sw && my >= y && my < y + row_h
 		if current || hover do rounded_rect(&ren.ov, 6, y, sw - 8, y + row_h - 4, 8, alpha(cfg.fg, 0.12 if current else 0.07))
-		// status dot (working pulses once a second)
 		dot := agent_color(r.state)
 		da := f32(1)
-		if r.state == .Working do da = 0.55 + 0.45 * f32(int(app.now) % 2)
-		dr := uh * 0.22
-		dx, dy := cw * 1.1, y + 7 + uh / 2
-		rounded_rect(&ren.ov, dx - dr, dy - dr, dx + dr, dy + dr, dr, alpha(dot, da))
-		label := AGENT_STATE_LABELS[r.state]
-		lw := ui_text_width(label)
-		draw_ui_text(&ren.ov, sw - lw - cw, y + 7, label, alpha(dot, 0.95))
-		draw_ui_text(&ren.ov, cw * 2, y + 7, ui_truncate(r.name, sw - cw * 3 - lw - cw), alpha(cfg.fg, 0.95))
-		mins := int(r.elapsed / 60)
-		age := fmt.tprintf("%d分", mins) if mins > 0 else fmt.tprintf("%d秒", int(r.elapsed))
-		loc := r.detail if r.detail != "" else r.folder
-		sub := fmt.tprintf("タブ %d · %s · %s", r.tab + 1, loc, age) if loc != "" else fmt.tprintf("タブ %d · %s", r.tab + 1, age)
-		draw_ui_text(&ren.ov, cw * 2, y + 9 + uh, ui_truncate(sub, sw - cw * 3), alpha(cfg.fg, 0.5))
+		if r.state == .Working do da = 0.55 + 0.45 * f32(int(app.now) % 2) // pulses once a second
+		if app.agents_collapsed {
+			// Icon: the agent's initial in a state-colored disc.
+			cr := uh * 0.62
+			cx, cy := sw / 2 - 1, y + (row_h - 4) / 2
+			rounded_rect(&ren.ov, cx - cr, cy - cr, cx + cr, cy + cr, cr, alpha(dot, 0.28 * da))
+			init := strings.to_upper(r.name[:1], context.temp_allocator)
+			draw_ui_text(&ren.ov, cx - ui_text_width(init) / 2, cy - uh / 2, init, alpha(dot, da))
+			if hover {tip = r; tip_y = cy}
+		} else {
+			dr := uh * 0.22
+			dx, dy := cw * 1.1, y + 7 + uh / 2
+			rounded_rect(&ren.ov, dx - dr, dy - dr, dx + dr, dy + dr, dr, alpha(dot, da))
+			label := AGENT_STATE_LABELS[r.state]
+			lw := ui_text_width(label)
+			draw_ui_text(&ren.ov, sw - lw - cw, y + 7, label, alpha(dot, 0.95))
+			draw_ui_text(&ren.ov, cw * 2, y + 7, ui_truncate(r.name, sw - cw * 3 - lw - cw), alpha(cfg.fg, 0.95))
+			draw_ui_text(&ren.ov, cw * 2, y + 9 + uh, ui_truncate(agent_row_sub(r), sw - cw * 3), alpha(cfg.fg, 0.5))
+		}
 		append(&app.agent_hits, Agent_Hit{y, y + row_h, r.tab, r.node})
 		y += row_h
 	}
+	// Collapsed: hovering an icon shows what it is, like a tooltip next to the rail.
+	if r, ok := tip.?; ok {
+		text := fmt.tprintf("%s · %s · %s", r.name, AGENT_STATE_LABELS[r.state], agent_row_sub(r))
+		tw := ui_text_width(text)
+		x0, y0 := sw + 6, tip_y - uh / 2 - 6
+		rounded_rect(&ren.ov, x0, y0, x0 + tw + cw * 1.6, y0 + uh + 12, 6, alpha(mix(cfg.bg, cfg.fg, 0.12), 0.97))
+		draw_ui_text(&ren.ov, x0 + cw * 0.8, y0 + 6, text, alpha(cfg.fg, 0.95))
+	}
+}
+
+agent_row_sub :: proc(r: Agent_Row) -> string {
+	mins := int(r.elapsed / 60)
+	age := fmt.tprintf("%d分", mins) if mins > 0 else fmt.tprintf("%d秒", int(r.elapsed))
+	loc := r.detail if r.detail != "" else r.folder
+	if loc == "" do return fmt.tprintf("タブ %d · %s", r.tab + 1, age)
+	return fmt.tprintf("タブ %d · %s · %s", r.tab + 1, loc, age)
 }
 
 Agent_Hit :: struct {
@@ -290,19 +335,27 @@ Agent_Hit :: struct {
 	node:   ^Node,
 }
 
-// Click in the sidebar: jump to that agent's pane.
+// Click in the sidebar: the header toggles collapsed/expanded, a row jumps to that agent's pane.
 agent_sidebar_click :: proc(px, py: int) -> bool {
 	if f32(px) >= f32(agent_sidebar_w()) || py < app.tabbar_h do return false
+	if f32(py) < f32(app.tabbar_h) + agent_sidebar_header_h() {
+		app.agents_collapsed = !app.agents_collapsed
+		layout()
+		return true
+	}
 	for hit in app.agent_hits {
 		if f32(py) >= hit.y0 && f32(py) < hit.y1 && hit.tab < len(app.tabs) && contains_leaf(app.tabs[hit.tab].root, hit.node) {
-			switch_tab(hit.tab)
-			app.tabs[hit.tab].focus = hit.node
-			app.redraw = true
-			update_ime_rect()
+			focus_pane(hit.tab, hit.node)
 			break
 		}
 	}
 	return true
+}
+
+focus_pane :: proc(tab: int, n: ^Node) {
+	switch_tab(tab)
+	app.tabs[tab].focus = n
+	layout() // a zoomed pane only stays zoomed while it has the focus
 }
 
 // ---------- control API: `kuraokami ctl ...` over $KURAOKAMI_SOCKET ----------
@@ -389,6 +442,9 @@ USAGE_CTL :: `usage: kuraokami ctl <command>
   submit <id> <text>         paste text and press Enter
   new-tab [command...]       open a tab (optionally running a command); prints its id
   focus <id>                 switch to a pane
+  split <id> right|down [command...]   split a pane (optionally running a command); prints the new id
+  tile                       gather all running agents into one tab, tiled as a grid
+  zoom <id>                  blow a pane up to the whole tab / back
   wait <id> <state> [secs]   block until the pane reaches a state (default 600 s)
 `
 
@@ -462,9 +518,24 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 	case "focus":
 		n, tab, err := pane(a)
 		if n == nil do return err, false
-		switch_tab(tab)
-		app.tabs[tab].focus = n
-		app.redraw = true
+		focus_pane(tab, n)
+		return "ok\n", false
+	case "split":
+		n, tab, err := pane(a)
+		if n == nil do return err, false
+		if len(a) < 3 || (a[2] != "right" && a[2] != "down") do return "error: direction must be right or down\n", false
+		argv: []string = a[3:] if len(a) > 3 else nil
+		t := split_leaf(app.tabs[tab], n, a[2] == "right", argv)
+		if t == nil do return "error: could not start\n", false
+		return fmt.tprintf("%d\n", t.pane_id), false
+	case "tile":
+		agents_tile()
+		return "ok\n", false
+	case "zoom":
+		n, tab, err := pane(a)
+		if n == nil do return err, false
+		focus_pane(tab, n)
+		toggle_zoom(app.tabs[tab])
 		return "ok\n", false
 	case "wait":
 		n, _, err := pane(a)

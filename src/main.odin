@@ -33,6 +33,7 @@ Node :: struct {
 Tab :: struct {
 	root, focus: ^Node,
 	agent_state: Agent_State, // most urgent agent state in this tab (tab bar dot)
+	zoom:        ^Node, // pane blown up to the whole tab (tmux-style zoom); only while it has the focus
 }
 
 App :: struct {
@@ -78,6 +79,8 @@ App :: struct {
 	last_notify:                                        f64,
 	cli_cwd:                                            string, // --working-directory (overrides the config)
 	agents_on:     bool, // agent sidebar enabled (Ctrl+Shift+G)
+	agents_collapsed: bool, // sidebar folded to an icon rail
+	over_sidebar:  bool,
 	agent_count:   int,
 	agent_hits:    [dynamic]Agent_Hit,
 	ctl_waits:     [dynamic]Ctl_Wait,
@@ -280,9 +283,13 @@ new_tab :: proc() {
 
 split :: proc(vertical: bool) {
 	tab := current_tab()
-	leaf := tab.focus
-	t := new_term(shell_cwd(leaf.term))
-	if t == nil do return
+	split_leaf(tab, tab.focus, vertical)
+}
+
+// Split `leaf` in two; the new pane (running argv, or the shell) gets the focus.
+split_leaf :: proc(tab: ^Tab, leaf: ^Node, vertical: bool, argv: []string = nil) -> ^Term {
+	t := new_term(shell_cwd(leaf.term), argv)
+	if t == nil do return nil
 	old := new(Node)
 	old^ = leaf^
 	old.parent = leaf
@@ -291,7 +298,21 @@ split :: proc(vertical: bool) {
 	nn.parent = leaf
 	leaf.term = nil
 	leaf.a, leaf.b, leaf.vertical, leaf.ratio = old, nn, vertical, 0.5
+	if tab.zoom == leaf do tab.zoom = nil
 	tab.focus = nn
+	layout()
+	return t
+}
+
+// What a tab shows: the zoomed pane, or the whole tree.
+view_root :: proc(tab: ^Tab) -> ^Node {
+	if tab.zoom != nil && tab.zoom == tab.focus && tab.zoom.term != nil do return tab.zoom
+	return tab.root
+}
+
+toggle_zoom :: proc(tab: ^Tab) {
+	if tab.root.term != nil do return // a single pane: nothing to zoom
+	tab.zoom = nil if view_root(tab) != tab.root else tab.focus
 	layout()
 }
 
@@ -299,6 +320,26 @@ first_leaf :: proc(n: ^Node) -> ^Node {
 	n := n
 	for n.term == nil do n = n.a
 	return n
+}
+
+// Unlink a leaf from its tab's tree; the leaf node itself (and its terminal) survives.
+// Returns false when it was the tab's only pane.
+detach_leaf :: proc(tab: ^Tab, leaf: ^Node) -> bool {
+	tab.zoom = nil
+	p := leaf.parent
+	if p == nil do return false
+	// The sibling takes the parent's slot. Leaf nodes never move, so pointers to them stay valid.
+	sibling := p.b if p.a == leaf else p.a
+	gp := p.parent
+	sibling.parent = gp
+	if gp == nil do tab.root = sibling
+	else if gp.a == p do gp.a = sibling
+	else do gp.b = sibling
+	if app.drag == p do app.drag = nil
+	free(p)
+	leaf.parent = nil
+	if tab.focus == leaf do tab.focus = first_leaf(sibling)
+	return true
 }
 
 // Remove a leaf; returns false if the whole tab is gone.
@@ -314,20 +355,51 @@ close_leaf :: proc(tab: ^Tab, leaf: ^Node) -> bool {
 	clear(&t.gfx.dead_tex)
 	sync.mutex_unlock(&t.mu)
 	term_release(t)
-	p := leaf.parent
-	if p == nil {
-		free(leaf)
-		return false
-	}
-	sibling := p.b if p.a == leaf else p.a
-	gp := p.parent
-	p^ = sibling^
-	p.parent = gp
-	if p.term == nil {p.a.parent = p; p.b.parent = p}
-	free(sibling)
+	ok := detach_leaf(tab, leaf)
 	free(leaf)
-	tab.focus = first_leaf(p)
-	return true
+	return ok
+}
+
+// Gather every running AI agent from all tabs into one tab, tiled as an even grid (tmux-like).
+agents_tile :: proc() {
+	leaves := make([dynamic]^Node, context.temp_allocator)
+	for tab in app.tabs do for_leaves(tab.root, proc(n: ^Node, data: rawptr) {
+		t := n.term
+		sync.mutex_lock(&t.mu)
+		is_agent := t.agent.name != "" && !t.agent.done
+		sync.mutex_unlock(&t.mu)
+		if is_agent do append((^[dynamic]^Node)(data), n)
+	}, &leaves)
+	if len(leaves) < 2 {show_toast("並べるには AI エージェントが 2 つ以上必要です"); return}
+	was_focus := focused()
+	for n in leaves {
+		for tab, i in app.tabs {
+			if !contains_leaf(tab.root, n) do continue
+			if !detach_leaf(tab, n) {free(tab); ordered_remove(&app.tabs, i)}
+			break
+		}
+	}
+	cols := int(math.ceil(math.sqrt(f64(len(leaves)))))
+	rows := make([dynamic]^Node, context.temp_allocator)
+	for i := 0; i < len(leaves); i += cols do append(&rows, build_chain(leaves[i:min(i + cols, len(leaves))], true))
+	tab := new(Tab)
+	tab.root = build_chain(rows[:], false)
+	tab.root.parent = nil
+	tab.focus = leaves[0]
+	for n in leaves do if n.term == was_focus do tab.focus = n
+	append(&app.tabs, tab)
+	app.cur, app.tab_prev = len(app.tabs) - 1, -1
+	layout()
+}
+
+// nodes laid side by side (vertical) or stacked, each getting an equal share.
+build_chain :: proc(nodes: []^Node, vertical: bool) -> ^Node {
+	if len(nodes) == 1 do return nodes[0]
+	p := new(Node)
+	p.vertical, p.ratio = vertical, 1 / f32(len(nodes))
+	p.a, p.b = nodes[0], build_chain(nodes[1:], vertical)
+	p.a.parent, p.b.parent = p, p
+	return p
 }
 
 close_pane :: proc(leaf: ^Node) {
@@ -398,7 +470,7 @@ layout :: proc() {
 	_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
 	app.tabbar_h = fonts.cell_h + 14 if tabbar_visible() else 0
 	sw := agent_sidebar_w() // agent sidebar on the left, below the tab bar
-	for tab in app.tabs do layout_node(tab.root, {sw, app.tabbar_h, int(w) - sw, int(h) - app.tabbar_h})
+	for tab in app.tabs do layout_node(view_root(tab), {sw, app.tabbar_h, int(w) - sw, int(h) - app.tabbar_h})
 	app.redraw = true
 	update_ime_rect()
 }
@@ -479,7 +551,7 @@ anim_tick :: proc(dt: f64) -> bool {
 	}
 	ctx := Ctx{dt, false}
 	for_leaves(
-		current_tab().root,
+		view_root(current_tab()),
 		proc(n: ^Node, data: rawptr) {
 			ctx := (^Ctx)(data)
 			t := n.term
@@ -559,7 +631,7 @@ draw_tab :: proc(tab: ^Tab, active: bool, blink: f32) {
 		blink:  f32,
 	}
 	ctx := Ctx{tab, active, blink}
-	for_leaves(tab.root, proc(n: ^Node, data: rawptr) {
+	for_leaves(view_root(tab), proc(n: ^Node, data: rawptr) {
 			ctx := (^Ctx)(data)
 			t := n.term
 			pad := cfg.padding
@@ -587,7 +659,7 @@ draw_tab :: proc(tab: ^Tab, active: bool, blink: f32) {
 			draw_term(t, r, leaf_opts(n, n == ctx.tab.focus && ctx.active, ctx.blink))
 		}, &ctx)
 	scissor(0, 0, ren.width, ren.height)
-	draw_dividers(tab.root)
+	draw_dividers(view_root(tab))
 	flush(&ren.ov, fonts.atlas)
 }
 
@@ -986,6 +1058,13 @@ run_action :: proc(b: Keybind) {
 	case .Toggle_Agents:
 		app.agents_on = !app.agents_on
 		layout()
+	case .Collapse_Agents:
+		app.agents_collapsed = !app.agents_collapsed
+		layout()
+	case .Agents_Tile:
+		agents_tile()
+	case .Toggle_Zoom:
+		toggle_zoom(current_tab())
 	case .Command_Palette:
 		palette_open()
 	case .Search:
@@ -1033,7 +1112,7 @@ focus_dir :: proc(dir: [2]int) {
 		dir  = dir,
 		dist = max(int),
 	}
-	for_leaves(tab.root, proc(n: ^Node, data: rawptr) {
+	for_leaves(view_root(tab), proc(n: ^Node, data: rawptr) {
 			fs := (^Focus_Search)(data)
 			a, b := fs.from, n.rect
 			ac := [2]int{a.x + a.w / 2, a.y + a.h / 2}
@@ -1227,7 +1306,7 @@ pane_at :: proc(px, py: int) -> ^Node {
 		n:    ^Node,
 	}
 	h := Hit{px, py, nil}
-	for_leaves(current_tab().root, proc(n: ^Node, data: rawptr) {
+	for_leaves(view_root(current_tab()), proc(n: ^Node, data: rawptr) {
 			h := (^Hit)(data)
 			r := n.rect
 			if h.x >= r.x && h.x < r.x + r.w && h.y >= r.y && h.y < r.y + r.h do h.n = n
@@ -1394,7 +1473,7 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	}
 	if e.button == 1 {
 		if e.down {
-			if d := divider_at(current_tab().root, px, py);
+			if d := divider_at(view_root(current_tab()), px, py);
 			   d != nil {app.drag = d; app.redraw = true; return}
 		} else if app.drag != nil {app.drag = nil; app.redraw = true; return}
 	}
@@ -1453,6 +1532,10 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 	px, py := int(e.x * app.density), int(e.y * app.density)
 	app.mouse_px = {f32(px), f32(py)}
+	// Sidebar hover highlight / rail tooltip: redraw while over it, and once on leaving.
+	over := agent_sidebar_visible() && px < agent_sidebar_w()
+	if over || over != app.over_sidebar do app.redraw = true
+	app.over_sidebar = over
 	{
 		w, h: c.int
 		_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
@@ -1481,7 +1564,7 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 		return
 	}
 	if e.state == {} {
-		d := divider_at(current_tab().root, px, py)
+		d := divider_at(view_root(current_tab()), px, py)
 		_ = sdl.SetCursor(
 			app.cursor_default if d == nil else app.cursor_ew if d.vertical else app.cursor_ns,
 		)
@@ -1655,6 +1738,8 @@ main :: proc() {
 		case "-h", "--help":
 			fmt.println("usage: kuraokami [--working-directory DIR] [--quick] [--shell] [-e command args...]")
 			fmt.println("  --shell   no window: start the shell with kuraokami's integration (for other terminals, e.g. Zed)")
+			fmt.println("       kuraokami ctl <command>          control panes and agents from inside kuraokami (kuraokami ctl help)")
+			fmt.println("       kuraokami agent-state <state>    report an AI agent's state: working|blocked|idle|done|clear")
 			fmt.println("config:", config_path())
 			return
 		case "--shell":
@@ -1734,6 +1819,7 @@ main :: proc() {
 	app.running = true
 	// Control socket first: every pane (also the first one) gets KURAOKAMI_SOCKET.
 	app.agents_on = cfg.agent_sidebar != "never"
+	app.agents_collapsed = cfg.agent_sidebar == "collapsed"
 	if !app.quick {
 		p := ctl_socket_path()
 		if ctl_serve(p) do app.ctl_path = strings.clone(p)
