@@ -18,12 +18,12 @@
 
 ## 文字幅の表
 
-kuraokami は各コードポイントの幅を、二分探索できる範囲の表で決めます。
+kuraokami は各コードポイントの幅を、範囲の表（`ZERO` と `WIDE`）で決めます。BMP（U+0000〜U+FFFF）は、起動時にこの表から作った 1 文字 2 ビットの表を 1 回引くだけです。
 
 ```odin title="src/width.odin"
-rune_width :: proc(r: rune) -> int {
-	if r < 0x300 do return 1                   // ASCII とラテン文字の大半: 表を引かない
-	if in_table(ZERO[:], r) do return 0        // 結合文字・異体字セレクタ・ゼロ幅スペースなど
+rune_width :: #force_inline proc(r: rune) -> int {
+	if r < 0x10000 do return int(BMP_WIDTH[r >> 2] >> (u32(r & 3) * 2) & 3)  // BMP: 表を 1 回引く
+	if in_table(ZERO[:], r) do return 0        // 結合文字・異体字セレクタなど（二分探索）
 	if in_table(WIDE[:], r) do return 2        // 東アジアの全角、絵文字
 	return 1
 }
@@ -93,3 +93,81 @@ zsh の行編集で、カーソルの位置と表示がずれて文字が重な�
 printf 'é | \U1F468‍\U1F469‍\U1F467 | \U1F1EF\U1F1F5 | あ | ①\n'
 printf '%s\n' "$(printf 'x́%.0s' {1..5})"   # 結合文字の連続
 ```
+
+## 詳解: 規格との対応と、意図的な近似
+
+ここからは、kuraokami の実装が Unicode の規格（UAX #11、UAX #29、UTS #51）とどこまで一致し、どこで近似しているかを正確に書きます。
+
+### 幅の表の作り方と性質
+
+| 項目 | 内容 |
+|---|---|
+| 表 | `WIDE`（約 90 区間）と `ZERO`（21 区間）。UCD から自動生成したものではなく、EAW の `W`/`F` と、絵文字の既定表示（`Emoji_Presentation=Yes`）の主要な範囲を手で圧縮したもの |
+| BMP | 65,536 × 2 ビット = **16 KiB** の表 `BMP_WIDTH`。`@(init) bmp_width_init` が起動前に、区間表を 65,536 回二分探索して作る |
+| BMP 外 | 区間表を直接二分探索（最大 ⌈log₂ 90⌉ = 7 回の比較） |
+| 検証 | `test_rune_width_table` が、BMP の全コードポイントで表引きと二分探索の一致を確認 |
+| 値の意味 | 0 = 直前のクラスタに結合、1 = 1 セル、2 = 2 セル（3 は使わない） |
+
+表引きにした理由は速さです。二分探索は日本語 1 文字につき 2 回（`ZERO` と `WIDE`）、計 10 回程度の予測しにくい分岐が要りました。表引きは 1 回のロードとシフトです。16 KiB は L1 データキャッシュ（Zen 3 で 32 KiB）の半分に収まります。
+
+### 書記素クラスタ：UAX #29 との比較
+
+UAX #29 は、書記素クラスタの境界を規則 GB1〜GB999 で定めます。kuraokami は、端末で実際に問題になる規則だけを、3 つの条件に近似しています。
+
+| UAX #29 の規則 | 内容 | kuraokami |
+|---|---|---|
+| GB3 | CR × LF | 制御文字として別処理（セルに入らない） |
+| GB6〜8 | ハングルの字母（L、V、T）の連結 | **未対応**。U+1100〜115F（L）は幅 2、V と T は幅 1 のまま並ぶ |
+| GB9 | × (Extend \| ZWJ) | **近似**: 幅 0 の文字（`ZERO`）を直前に結合 |
+| GB9a | × SpacingMark | **未対応**（インド系文字の母音記号の一部） |
+| GB9b | Prepend × | **未対応** |
+| GB9c | インド系の子音結合（Unicode 15.1） | **未対応** |
+| GB11 | 絵文字 ZWJ × 絵文字 | **緩い近似**: ZWJ の後の文字は、絵文字かどうかに関係なく結合する |
+| GB12/13 | 地域指示子（RI）は 2 つずつ組にする | **対応**: 直前のクラスタの RI が 1 つのときだけ結合 |
+
+この近似が実用上十分なのは、日本語・英語・絵文字の範囲では、上の「未対応」の規則がほとんど現れないからです。インド系の文字やハングルの字母を直接組み合わせた入力では、表示が崩れる可能性があります。
+
+> [!PITFALL] 既知の不一致
+> - **タグ文字**（U+E0020〜E007F）が `ZERO` に入っていません。スコットランドの旗 🏴󠁧󠁢󠁳󠁣󠁴󠁿 のようなタグ列は 1 クラスタにまとまらず、タグ文字が幅 1 で並びます
+> - **ハングルの中声・終声**（U+1160〜11FF）は、多くの `wcwidth()` 実装では幅 0 ですが、kuraokami は 1 です
+> - **アラビア文字・ヘブライ文字・タイ文字**の結合記号は、主要な範囲だけを含みます
+>
+> いずれも表に区間を足せば直せます。表を UCD（`EastAsianWidth.txt`、`emoji-data.txt`、`DerivedGeneralCategory.txt` の Mn/Me/Cf）から自動生成するのが、根本的な解決です（未実装）。
+
+### クラスタの幅
+
+クラスタの幅は、**最初のコードポイントの幅**です。
+
+| 列 | 最初の文字の幅 | 表示幅 | 備考 |
+|---|---|---|---|
+| `e` + U+0301 | 1 | 1 | |
+| 👨 + ZWJ + 👩 + ZWJ + 👧 | 2 | 2 | |
+| 🇯 + 🇵 | 2 | 2 | RI は単独でも幅 2 |
+| ❤ + U+FE0F | 1 | 1 | VS16 で幅を広げない（多くの `wcwidth()` と同じ） |
+| ☝ + 🏽 | 1 | 1 | 肌の色の修飾子は幅 0 |
+
+Mode 2027（[terminal-unicode-core](https://github.com/contour-terminal/terminal-unicode-core)。クラスタ単位で幅を決め、VS16 で幅 2 にする）には対応していません。対応するとアプリ側の `wcwidth()` とずれるので、対応していることをアプリに伝える問い合わせ（DECRQM 2027）とセットで実装する必要があります。
+
+### クラスタ表のデータ構造
+
+| 要素 | 型 | 役割 |
+|---|---|---|
+| `clusters` | `[dynamic]string` | ID → 文字列 |
+| `cluster_ids` | `map[string]rune` | 文字列 → ID（インターン） |
+| セルの `ch` | `CLUSTER_BASE (0x110000) + ID` | 22 ビットに収まる（最大 0x11FFFF < 2²² = 0x400000） |
+
+結合文字が 1 つ来るたびに、`cluster_append` は「今までのクラスタ文字列 + 新しい文字」を temp アリーナで作り、表を引きます。あれば既存の ID を、なければ新しく登録した ID をセルに入れます。`e` → `é` → `é̃` のように結合が続くと、途中の段階もすべて登録されます。上限の 65,536 種類は、メモリ消費を抑えるための方針で、ビット幅による制約ではありません。
+
+### 文字幅とセルの不変条件
+
+- 幅 2 の文字を最終列に書こうとすると、最終列に詰め物（`wide = 3`）を置いて次の行の先頭に書く（自動改行がオンのとき）
+- 幅 0 の文字は、直前のマスが空白（`' '`）か空（`0`）なら**捨てる**。行頭（`cx = 0`）でも捨てる。前の行が `wrapped` でも、前の行の最後の文字には結合しない（意図的な単純化）。ただし最終列に書いた直後（改行待ち）は、その最終列の文字に結合する
+- 全角の片割れを上書きすると、もう片方を空白にする
+
+## 参考文献
+
+- [UAX #11: East Asian Width](https://www.unicode.org/reports/tr11/)
+- [UAX #29: Unicode Text Segmentation](https://www.unicode.org/reports/tr29/)
+- [UTS #51: Unicode Emoji](https://www.unicode.org/reports/tr51/)
+- Kuhn, M. (2007). [An implementation of wcwidth() and wcswidth()](https://www.cl.cam.ac.uk/~mgk25/ucs/wcwidth.c) — 現在の多くの実装の元
+- [terminal-unicode-core (Mode 2027)](https://github.com/contour-terminal/terminal-unicode-core)
