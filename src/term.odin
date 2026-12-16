@@ -303,8 +303,7 @@ blank_cell :: #force_inline proc(t: ^Term) -> Cell {
 }
 
 clear_cells :: proc(t: ^Term, l: []Cell) {
-	b := blank_cell(t)
-	for &c in l do c = b
+	fill_cells(l, blank_cell(t))
 }
 
 clear_row :: proc(t: ^Term, y: int) {
@@ -656,6 +655,58 @@ put_ascii_run :: proc(t: ^Term, s: []u8) {
 	}
 }
 
+// A run of ordinary 2- and 3-byte characters (CJK, kana, symbols), decoded inline and stored directly.
+// Returns where it stopped: at anything put_char must handle (zero-width and joining characters, a
+// cluster in the previous cell, wide halves to clean up, the row edge, 4-byte or invalid UTF-8).
+put_utf8_run :: proc(t: ^Term, data: []u8, start: int) -> int {
+	if t.insert || !t.autowrap || t.wrap_pending do return start
+	l := row(t, t.cy)
+	if t.cx > 0 {
+		px := t.cx - 1
+		if l[px].wide == 2 && px > 0 do px -= 1
+		if l[px].ch >= CLUSTER_BASE do return start // may end in ZWJ: the next character could join it
+	}
+	c := t.pen
+	set_link(&c, t.cur_link)
+	i := start
+	for i < len(data) {
+		b0 := data[i]
+		r: rune
+		n: int
+		switch {
+		case b0 >= 0xC2 && b0 <= 0xDF:
+			if i + 1 >= len(data) || data[i + 1] & 0xC0 != 0x80 do return i
+			r, n = rune(b0 & 0x1F) << 6 | rune(data[i + 1] & 0x3F), 2
+		case b0 >= 0xE0 && b0 <= 0xEF:
+			if i + 2 >= len(data) do return i
+			b1, b2 := data[i + 1], data[i + 2]
+			if b1 & 0xC0 != 0x80 || b2 & 0xC0 != 0x80 do return i
+			r, n = rune(b0 & 0x0F) << 12 | rune(b1 & 0x3F) << 6 | rune(b2 & 0x3F), 3
+			if r < 0x800 || (r >= 0xD800 && r <= 0xDFFF) do return i // overlong / surrogate
+		case:
+			return i
+		}
+		w := rune_width(r)
+		if w == 0 || t.cx + w > t.cols || l[t.cx].wide != 0 || (w == 2 && l[t.cx + 1].wide != 0) do return i
+		c.ch = r
+		c.wide = 1 if w == 2 else 0
+		l[t.cx] = c
+		if w == 2 {
+			c.wide, c.ch = 2, 0
+			l[t.cx + 1] = c
+		}
+		t.last_char = r
+		i += n
+		if t.cx + w >= t.cols {
+			t.cx = t.cols - 1
+			t.wrap_pending = true
+			return i
+		}
+		t.cx += w
+	}
+	return i
+}
+
 // First index from i whose byte is not printable ASCII (0x20..0x7e), 16 bytes per step (SSE2 / NEON).
 ascii_run_end :: proc(data: []u8, i: int) -> int {
 	i := i
@@ -737,6 +788,10 @@ term_feed :: proc(t: ^Term, data: []u8) {
 				continue
 			}
 			if t.utf8need == 0 && b >= 0xC2 {
+				if end := put_utf8_run(t, data, i); end > i {
+					i = end - 1
+					continue
+				}
 				// Whole sequence in this chunk: decode at once. Split or invalid sequences use the byte state machine.
 				if r, n := utf8.decode_rune(data[i:]); n > 1 {
 					put_char(t, r)
@@ -776,6 +831,24 @@ term_feed :: proc(t: ^Term, data: []u8) {
 			}
 			t.state = .Ground
 		case .Csi:
+			// Parameter bytes in a tight loop (SGR-heavy output is mostly digits and semicolons).
+			if b >= '0' && b <= ';' && b != ':' {
+				j := i
+				for j < len(data) {
+					c := data[j]
+					if c >= '0' && c <= '9' {
+						if t.nparams == 0 do t.nparams = 1
+						p := &t.params[t.nparams - 1]
+						p^ = min(p^ * 10 + int(c - '0'), 99999)
+					} else if c == ';' {
+						if t.nparams == 0 do t.nparams = 1
+						if t.nparams < len(t.params) {t.params[t.nparams] = 0; t.sub[t.nparams] = false; t.nparams += 1}
+					} else do break
+					j += 1
+				}
+				i = j - 1
+				continue
+			}
 			switch b {
 			case '0' ..= '9':
 				if t.nparams == 0 do t.nparams = 1
@@ -826,9 +899,9 @@ term_feed :: proc(t: ^Term, data: []u8) {
 }
 
 begin_seq :: proc(t: ^Term) {
+	// Only slots below nparams are ever written, so clearing those restores all-zero (not 288 bytes per CSI).
+	for k in 0 ..< t.nparams {t.params[k] = 0; t.sub[k] = false}
 	t.nparams = 0
-	t.params = {}
-	t.sub = {}
 	t.priv = 0
 	t.inter = 0
 }

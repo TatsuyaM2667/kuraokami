@@ -489,18 +489,32 @@ test_rune_width_table :: proc(tt: ^testing.T) {
 @(test)
 test_fast_paths_match_bytewise :: proc(tt: ^testing.T) {
 	// The bulk ASCII / whole-sequence UTF-8 paths must give the same screen as feeding one byte at a time.
-	s := "hello world, a long line that wraps around the edge\r\n日本語とASCIIが混在する行で全角が右端をまたぐ\r\n" +
+	long := "hello world, a long line that wraps around the edge\r\n日本語とASCIIが混在する行で全角が右端をまたぐ\r\n" +
 		"\x1b[3;5HXYZ\x1b[1;1H漢字\x1b[1;2Habc\x1b[?7lno autowrap here, overflow overflow\x1b[?7h\r\n" +
-		"é 👨‍👩‍👧 🇯🇵 \xff bad \xe3\x81 split\r\n\x1b[4h insert\x1b[4l \x1b(0lqk\x1b(B end"
-	a, b := mk(17, 6), mk(17, 6)
-	defer {term_destroy(a); free(a); term_destroy(b); free(b)}
-	feed(a, s)
-	for i in 0 ..< len(s) do term_feed(b, transmute([]u8)s[i:i + 1])
-	testing.expect_value(tt, a.cx, b.cx)
-	testing.expect_value(tt, a.cy, b.cy)
-	for y in 0 ..< 6 {
-		testing.expect_value(tt, line_text(a, y), line_text(b, y))
-		for x in 0 ..< 17 do testing.expect(tt, row(a, y)[x] == row(b, y)[x])
+		"é 👨‍👩‍👧 🇯🇵 \xff bad \xe3\x81 split\r\n\x1b[4h insert\x1b[4l \x1b(0lqk\x1b(B end" +
+		// CJK runs: wrapping, overwriting wide halves, VS16 / ZWJ joins, Latin and Greek, invalid 3-byte forms
+		"\r\n漢字漢字漢字漢字漢字漢字漢字漢字漢字\x1b[2;2Hかなカナ\x1b[2;1H\u00e9 \u03b1\u03b2\u03b3 \u2460\u2461 字\uFE0F \U0001F468\u200D字 ok" +
+		"\x1b[3;16H漢字かな\x1b[1;1Hあ\x1b[1;1Hb\xe5\xad\x97\xed\xa0\x80\xe0\x80\x80 z"
+	// Short cases each start on a fresh screen, so earlier output cannot move them onto a slow path.
+	cases := [?]string {
+		long,
+		"x\U0001F468\u200D字 ok",                  // a CJK character joining a ZWJ cluster
+		"漢字\x1b[1;2Hかな",                          // overwriting the tail of a wide character
+		"ab漢字cd\x1b[1;3Hé",                        // narrow over the head of a wide character
+		"0123456789012345漢",                         // wide character that does not fit: wraps
+		"字\uFE0F字\u0301字 \u00e9\u0301 \U0001F1EF\U0001F1F5", // VS16, combining marks, flags
+	}
+	for s in cases {
+		a, b := mk(17, 6), mk(17, 6)
+		defer {term_destroy(a); free(a); term_destroy(b); free(b)}
+		feed(a, s)
+		for i in 0 ..< len(s) do term_feed(b, transmute([]u8)s[i:i + 1])
+		testing.expect_value(tt, a.cx, b.cx)
+		testing.expect_value(tt, a.cy, b.cy)
+		for y in 0 ..< 6 {
+			testing.expect_value(tt, line_text(a, y), line_text(b, y))
+			for x in 0 ..< 17 do testing.expectf(tt, row(a, y)[x] == row(b, y)[x], "case %q: cell %d,%d", s, x, y)
+		}
 	}
 }
 

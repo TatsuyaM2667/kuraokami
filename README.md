@@ -459,7 +459,7 @@ Linux（AMD Ryzen 7 7735HS / Radeon 680M、Wayland）での実測値:
 | 項目 | 結果 |
 |---|---|
 | 50 MB（40 万行、色・日本語混じり）の `cat` | **約 0.80 秒** |
-| パーサー単体（16 MiB、120×40、`bench_parser`） | ASCII 約 315 MB/秒、全画面の書き換え 約 354 MB/秒、色付き日本語 約 110〜120 MB/秒 |
+| パーサー単体（16 MiB、120×40、`bench_parser`） | ASCII 約 270〜340 MB/秒、全画面の書き換え 約 430 MB/秒、色付き日本語 約 240 MB/秒、色指定の密集 約 270 MB/秒 |
 | アイドル時 CPU（点滅停止後） | **0 tick / 5 秒** |
 | メモリ（RSS） | 約 94 MB（大半は Mesa の GL ドライバと fontconfig のキャッシュ） |
 | バイナリサイズ | 約 1.6 MB |
@@ -471,6 +471,10 @@ Linux（AMD Ryzen 7 7735HS / Radeon 680M、Wayland）での実測値:
 - 設定監視は inotify（Linux）で、待っている間は CPU を使わない
 
 ## アーキテクチャ
+
+[![Architecture diagram of tatsuyam2667/kuraokami](https://gitdiagram.com/tatsuyam2667/kuraokami/diagram.png)](https://gitdiagram.com/tatsuyam2667/kuraokami?utm_source=readme&utm_medium=picture)
+
+<sub>[GitDiagram](https://gitdiagram.com/) がリポジトリから自動生成した構成図（クリックで拡大・各部品のソースへ移動）。</sub>
 
 ```
 src/

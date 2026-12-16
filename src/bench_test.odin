@@ -42,7 +42,7 @@ bench_parser :: proc(tt: ^testing.T) {
 		data := bench_payload(kind)
 		defer delete(data)
 		best := max(f64)
-		for _ in 0 ..< 5 {
+		for _ in 0 ..< 15 {
 			t := mk(120, 40)
 			start := time.tick_now()
 			for off := 0; off < len(data); off += 1 << 16 do term_feed(t, data[off:min(off + 1 << 16, len(data))])

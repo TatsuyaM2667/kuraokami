@@ -35,6 +35,10 @@ published: false
 
 PTY は `forkpty` で作ります。子プロセスでは `TERM=xterm-256color`、`COLORTERM=truecolor` などを設定してシェルを `exec` し、親（kuraokami）は master 側の fd を読み書きします。
 
+全体の構成は次のとおりです（[GitDiagram](https://gitdiagram.com/) による自動生成）。
+
+[![Architecture diagram of tatsuyam2667/kuraokami](https://gitdiagram.com/tatsuyam2667/kuraokami/diagram.png)](https://gitdiagram.com/tatsuyam2667/kuraokami?utm_source=readme&utm_medium=picture)
+
 ## 2. スレッドとロック
 
 kuraokami は**ペインごとに読み取りスレッドと書き込みスレッド**を持ち、描画は UI スレッドが担当します。

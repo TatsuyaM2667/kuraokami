@@ -6,6 +6,11 @@
 > - ロックの規則と、メモリの持ち主（所有権）の考え方
 > - ソースファイルの地図
 
+[![Architecture diagram of tatsuyam2667/kuraokami](https://gitdiagram.com/tatsuyam2667/kuraokami/diagram.png)](https://gitdiagram.com/tatsuyam2667/kuraokami?utm_source=readme&utm_medium=picture)
+
+> [!NOTE]
+> 上の図は [GitDiagram](https://gitdiagram.com/) がリポジトリから自動生成した構成図です。クリックすると拡大でき、各部品から該当するソースへ移動できます。以下では、この図の部品を 1 つずつ説明します。
+
 ## ターミナルエミュレータとは何をするプログラムか
 
 ターミナルエミュレータは、つまるところ**2 本のパイプの間に立つ翻訳者**です。
