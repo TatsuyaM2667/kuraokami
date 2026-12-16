@@ -44,6 +44,17 @@ const NAV = [
     ["troubleshooting", "トラブルシューティング"],
     ["references", "参考文献"],
   ]},
+  { title: "開発ブログ", items: [
+    ["blog", "記事一覧"],
+    ["blog-2026-11-14", "11/14 Odin だけで書く"],
+    ["blog-2026-11-15", "11/15 セキュリティ強化"],
+    ["blog-2026-11-16", "11/16 IME のバグ"],
+    ["blog-2026-11-16b", "11/16 動くロゴ"],
+    ["blog-2026-11-25", "11/25 --shell"],
+    ["blog-2026-11-28", "11/28 AI エージェント"],
+    ["blog-2026-12-16", "12/16 パーサとセル"],
+    ["blog-2026-12-17", "12/17 AVX2 と bash"],
+  ]},
 ];
 
 const PAGES = NAV.flatMap(s => s.items.map(([id, title]) => ({ id, title, section: s.title })));
