@@ -477,3 +477,29 @@ test_pane_tree_tile_and_detach :: proc(tt: ^testing.T) {
 	testing.expect(tt, tab.root == leaves[3])
 	testing.expect(tt, !detach_leaf(&tab, leaves[3])) // the only pane
 }
+
+@(test)
+test_rune_width_table :: proc(tt: ^testing.T) {
+	for r in rune(0) ..< 0x10000 do if rune_width(r) != rune_width_slow(r) {
+		testing.expectf(tt, false, "width of U+%04X: table %d, ranges %d", r, rune_width(r), rune_width_slow(r))
+		return
+	}
+}
+
+@(test)
+test_fast_paths_match_bytewise :: proc(tt: ^testing.T) {
+	// The bulk ASCII / whole-sequence UTF-8 paths must give the same screen as feeding one byte at a time.
+	s := "hello world, a long line that wraps around the edge\r\n日本語とASCIIが混在する行で全角が右端をまたぐ\r\n" +
+		"\x1b[3;5HXYZ\x1b[1;1H漢字\x1b[1;2Habc\x1b[?7lno autowrap here, overflow overflow\x1b[?7h\r\n" +
+		"é 👨‍👩‍👧 🇯🇵 \xff bad \xe3\x81 split\r\n\x1b[4h insert\x1b[4l \x1b(0lqk\x1b(B end"
+	a, b := mk(17, 6), mk(17, 6)
+	defer {term_destroy(a); free(a); term_destroy(b); free(b)}
+	feed(a, s)
+	for i in 0 ..< len(s) do term_feed(b, transmute([]u8)s[i:i + 1])
+	testing.expect_value(tt, a.cx, b.cx)
+	testing.expect_value(tt, a.cy, b.cy)
+	for y in 0 ..< 6 {
+		testing.expect_value(tt, line_text(a, y), line_text(b, y))
+		for x in 0 ..< 17 do testing.expect(tt, row(a, y)[x] == row(b, y)[x])
+	}
+}

@@ -12,7 +12,7 @@ Linux（AMD Ryzen 7 7735HS / Radeon 680M、Wayland）:
 | 項目 | 結果 |
 |---|---|
 | 50 MB（40 万行、色・日本語混じり）の `cat` | **約 0.80 秒** |
-| パーサー単体 | 約 63 MB/秒 |
+| パーサー単体（16 MiB、120×40、`bench_parser`） | ASCII 約 245 MB/秒、全画面の書き換え 約 307 MB/秒、色付き日本語 約 115 MB/秒 |
 | アイドル時 CPU（点滅停止後） | **0 回の起床 / 5 秒** |
 | メモリ（RSS） | 約 94 MB（大半は Mesa の GL ドライバと fontconfig のキャッシュ） |
 | バイナリサイズ | 約 1.6 MB |
@@ -62,6 +62,24 @@ UI スレッド ◀────────────────────�
 - 見えていないタブは出力を解析するだけで描かない
 - 何も変わらなければ描かない（[GPU 描画と省電力](#/rendering)）
 - 待っている間はタイマーもポーリングもしない（`SDL_WaitEventTimeout` で次に何かが起きる時刻まで眠る）
+
+### パーサー単体のベンチマーク
+
+ウィンドウも PTY も使わずに、16 MiB のデータをパーサに直接流して測ります（4 種類: ASCII、色付き日本語、全画面の書き換え、SGR 密集 + 同期出力）。
+
+```sh
+odin test src -define:BENCH=true -define:ODIN_TEST_NAMES=kuraokami.bench_parser \
+  -define:ODIN_TEST_TRACK_MEMORY=false -o:speed -no-bounds-check \
+  -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456
+```
+
+速くするための工夫:
+
+- **ASCII の連続を SIMD で探す**: 16 バイトずつ「0x20〜0x7e 以外があるか」を 1 回の比較（`b - 0x20 >= 0x5f`）と `pmovmskb` 相当の `simd.extract_msbs` で調べ、連続部分を行にまとめて書き込む
+- **UTF-8 を一度に復号**: 1 文字のバイトがすべて手元にあれば、状態機械を通さずに復号する
+- **文字幅の表**: BMP（U+0000〜U+FFFF）は 1 文字 2 ビットの表（16 KiB）を起動時に作り、二分探索をやめた
+- **リングバッファの添字に割り算を使わない**: `%` の代わりに比較と引き算
+- 1 バイトずつ流した結果と一致することをテスト（`test_fast_paths_match_bytewise`）で確かめている
 
 ## プロファイル
 

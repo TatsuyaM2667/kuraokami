@@ -32,7 +32,7 @@ ZERO := [?][2]rune {
 	{0xE0100, 0xE01EF},
 }
 
-in_table :: proc(t: []([2]rune), r: rune) -> bool {
+in_table :: proc "contextless" (t: []([2]rune), r: rune) -> bool {
 	lo, hi := 0, len(t) - 1
 	for lo <= hi {
 		m := (lo + hi) / 2
@@ -43,7 +43,28 @@ in_table :: proc(t: []([2]rune), r: rune) -> bool {
 	return false
 }
 
-rune_width :: proc(r: rune) -> int {
+// BMP widths packed 2 bits per code point (16 KiB), built from the range tables before main:
+// CJK text costs one load per character instead of two binary searches.
+BMP_WIDTH: [0x10000 / 4]u8
+
+@(init)
+bmp_width_init :: proc "contextless" () {
+	for r in rune(0x300) ..< 0x10000 {
+		w := 0 if in_table(ZERO[:], r) else 2 if in_table(WIDE[:], r) else 1
+		BMP_WIDTH[r >> 2] |= u8(w) << (u32(r & 3) * 2)
+	}
+	for r in rune(0) ..< 0x300 do BMP_WIDTH[r >> 2] |= 1 << (u32(r & 3) * 2)
+}
+
+rune_width :: #force_inline proc(r: rune) -> int {
+	if r < 0x10000 do return int(BMP_WIDTH[r >> 2] >> (u32(r & 3) * 2) & 3)
+	if in_table(ZERO[:], r) do return 0
+	if in_table(WIDE[:], r) do return 2
+	return 1
+}
+
+// The table must agree with the range lookup it replaces.
+rune_width_slow :: proc(r: rune) -> int {
 	if r < 0x300 do return 1
 	if in_table(ZERO[:], r) do return 0
 	if in_table(WIDE[:], r) do return 2

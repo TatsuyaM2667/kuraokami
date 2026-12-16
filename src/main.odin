@@ -533,12 +533,13 @@ blink_alpha :: proc() -> (alpha: f32, next_ms: i32) {
 	switch {
 	case p < 0.5:
 		return 1, i32((0.5 - p) * 1000) + 1
+	// Fades step at ~30 fps instead of every vsync: a 0.1 s fade needs 3 frames, not 10 at 100 Hz.
 	case p < 0.6:
-		return f32(1 - (p - 0.5) / 0.1), 0
+		return f32(1 - (p - 0.5) / 0.1), 33
 	case p < 0.9:
 		return 0, i32((0.9 - p) * 1000) + 1
 	case:
-		return f32((p - 0.9) / 0.1), 0
+		return f32((p - 0.9) / 0.1), 33
 	}
 }
 
@@ -1729,6 +1730,8 @@ process_wake :: proc() {
 
 // ---------- main ----------
 
+font_init_ok: c.int // set by the font init thread, read after it is joined
+
 main :: proc() {
 	args := os.args
 	// Subcommands that run without a window.
@@ -1765,7 +1768,8 @@ main :: proc() {
 	errs := config_load()
 	install_shell_integration()
 	if shell_mode {run_shell_mode(); return}
-	if kf_init() == 0 {fmt.eprintln("kuraokami: freetype/fontconfig init failed"); os.exit(1)}
+	// fontconfig's first FcInit reads its whole config and cache (10+ ms): overlap it with SDL and window setup.
+	font_init_thread := thread.create_and_start(proc() {font_init_ok = kf_init()})
 
 	_ = sdl.SetHint(sdl.HINT_KEYCODE_OPTIONS, "unmodified,latin_letters")
 	_ = sdl.SetHint(sdl.HINT_APP_NAME, "kuraokami")
@@ -1818,6 +1822,9 @@ main :: proc() {
 	app.start_time, app.last_frame, app.last_input = app.now, app.now, app.now
 	app.bell_time, app.tab_anim_start = -100, -100
 	app.tab_prev = -1
+	thread.join(font_init_thread)
+	thread.destroy(font_init_thread)
+	if font_init_ok == 0 {fmt.eprintln("kuraokami: freetype/fontconfig init failed"); os.exit(1)}
 	fonts_load(int(math.round(app.font_pt * 96.0 / 72.0 * app.density)))
 	if e := post_shader_load(cfg.custom_shader); e != "" do show_toast(e)
 	else if len(errs) > 0 do show_toast(fmt.tprintf("config: %s", strings.join(errs, " / ", context.temp_allocator)))

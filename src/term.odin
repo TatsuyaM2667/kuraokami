@@ -1,7 +1,9 @@
 package kuraokami
 
+import "base:intrinsics"
 import "core:encoding/base64"
 import "core:fmt"
+import "core:simd"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -56,12 +58,20 @@ Ring :: struct {
 	count: int,
 }
 
+// (head + i) % len without the division (20-40 cycles, on every cell write): head < len and i is
+// almost always < len, so this is one predictable compare.
+ring_idx :: #force_inline proc(r: ^Ring, i: int) -> int {
+	idx, n := r.head + i, len(r.buf)
+	for idx >= n do idx -= n
+	return idx
+}
+
 ring_ln :: #force_inline proc(r: ^Ring, i: int) -> ^Line {
-	return &r.buf[(r.head + i) % len(r.buf)]
+	return &r.buf[ring_idx(r, i)]
 }
 
 ring_line :: #force_inline proc(r: ^Ring, i: int) -> []Cell {
-	return r.buf[(r.head + i) % len(r.buf)].cells
+	return r.buf[ring_idx(r, i)].cells
 }
 
 new_line :: proc(cols: int) -> Line {
@@ -603,6 +613,39 @@ put_ascii :: proc(t: ^Term, b: u8) {
 	else do t.cx += 1
 }
 
+// A run of printable ASCII: one row lookup per row and a tight store loop instead of put_ascii per byte.
+// Wrap transitions, autowrap off, insert mode, DEC line drawing and wide cells keep the per-byte path.
+put_ascii_run :: proc(t: ^Term, s: []u8) {
+	s := s
+	if len(s) == 1 || t.charset_g0_line || t.insert || !t.autowrap {for b in s do put_ascii(t, b); return}
+	outer: for len(s) > 0 {
+		if t.wrap_pending {put_ascii(t, s[0]); s = s[1:]; continue}
+		l := row(t, t.cy)
+		n := min(len(s), t.cols - t.cx)
+		span := l[t.cx:t.cx + n]
+		for c in span do if c.wide != 0 {put_ascii(t, s[0]); s = s[1:]; continue outer}
+		c := t.pen
+		c.link = t.cur_link
+		for &dst, i in span {c.ch = rune(s[i]); dst = c}
+		t.last_char = rune(s[n - 1])
+		if t.cx + n >= t.cols {t.cx = t.cols - 1; t.wrap_pending = true} else do t.cx += n
+		s = s[n:]
+	}
+}
+
+// First index from i whose byte is not printable ASCII (0x20..0x7e), 16 bytes per step (SSE2 / NEON).
+ascii_run_end :: proc(data: []u8, i: int) -> int {
+	i := i
+	for i + 16 <= len(data) {
+		v := intrinsics.unaligned_load((^simd.u8x16)(&data[i]))
+		bad := simd.lanes_ge(v - 0x20, 0x5f) // wrapping subtract: one unsigned compare checks both ends
+		if m := transmute(u16)simd.extract_msbs(bad); m != 0 do return i + int(intrinsics.count_trailing_zeros(m))
+		i += 16
+	}
+	for i < len(data) && data[i] >= 0x20 && data[i] < 0x7f do i += 1
+	return i
+}
+
 put_char :: proc(t: ^Term, ch: rune) {
 	ch := ch
 	if t.charset_g0_line && ch >= 0x5f && ch <= 0x7e do ch = DEC_LINE[ch - 0x5f]
@@ -660,9 +703,24 @@ put_char :: proc(t: ^Term, ch: rune) {
 // ---------- parser ----------
 
 term_feed :: proc(t: ^Term, data: []u8) {
-	for b in data {
+	for i := 0; i < len(data); i += 1 {
+		b := data[i]
 		switch t.state {
 		case .Ground:
+			if t.utf8need == 0 && b >= 0x20 && b < 0x7f {
+				end := ascii_run_end(data, i + 1)
+				put_ascii_run(t, data[i:end])
+				i = end - 1
+				continue
+			}
+			if t.utf8need == 0 && b >= 0xC2 {
+				// Whole sequence in this chunk: decode at once. Split or invalid sequences use the byte state machine.
+				if r, n := utf8.decode_rune(data[i:]); n > 1 {
+					put_char(t, r)
+					i += n - 1
+					continue
+				}
+			}
 			if t.utf8need > 0 {
 				if b & 0xC0 == 0x80 {
 					t.utf8buf[t.utf8len] = b
