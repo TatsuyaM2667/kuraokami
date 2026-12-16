@@ -243,8 +243,9 @@ keybind = ctrl+shift+d=split_right
 | `command` | `$SHELL` | 起動するシェル |
 | `scrollback-limit` | `10000` | スクロールバック行数 |
 | `window-padding` | `24` | ペイン内の余白（px） |
+| `window-columns` / `window-rows` | — | 起動時のウィンドウの大きさを文字数で指定（例: `120` と `40`）。最初から正しい大きさで開くので、シェルが最初に受け取るサイズもこの値になる。タイル型 WM では WM の配置が優先される |
 | `copy-on-select` | `true` | 選択したら PRIMARY にコピー |
-| `clipboard-write` | `allow` | プログラム（ssh 先も含む）が OSC 52 でクリップボードに書き込むのを許可するか（`deny` で禁止） |
+| `clipboard-write` | `allow` | プログラム（ssh 先も含む）が OSC 52 でクリップボードに書き込むのを許可するか（`deny` で禁止）。**読み取り（`OSC 52 ; ?`）は設定にかかわらず常に拒否** |
 | `clipboard-paste-protection` | `true` | 改行を含む貼り付けを、ブラケットペースト非対応のプログラムに送る前にもう一度確認する |
 | `notify-on-command-finish-after` | `10` | この秒数以上かかったコマンドの完了を通知（`0` で無効。シェル統合が必要） |
 | `restore-session` | `false` | `true` でタブ・分割・ディレクトリを保存して次回復元する |

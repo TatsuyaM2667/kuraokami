@@ -1087,6 +1087,8 @@ SAMPLE_CONFIG :: `# kuraokami config (hot-reloaded on save)
 # theme = tokyonight          # tokyonight catppuccin-mocha dracula gruvbox-dark nord solarized-dark
 # font-family = JetBrainsMono Nerd Font Mono
 # font-size = 12
+# window-columns = 120         # initial window size in cells
+# window-rows = 40
 # font-ligatures = true
 # background-opacity = 0.7
 # shell-preset = true          # built-in zsh niceties (suggestions, highlighting, completion, prompt)
@@ -1780,7 +1782,8 @@ main :: proc() {
 	_ = sdl.GL_SetAttribute(.ALPHA_SIZE, 8)
 	_ = sdl.GL_SetAttribute(.DEPTH_SIZE, 0)
 	// Always alpha-capable so background-opacity can change live on config reload.
-	flags := sdl.WindowFlags{.OPENGL, .RESIZABLE, .HIGH_PIXEL_DENSITY, .TRANSPARENT}
+	// Hidden until the fonts are loaded, so it can be mapped at its final size (window-columns / -rows).
+	flags := sdl.WindowFlags{.OPENGL, .RESIZABLE, .HIGH_PIXEL_DENSITY, .TRANSPARENT, .HIDDEN}
 	app.window = sdl.CreateWindow("kuraokami", 960, 600, flags)
 	if app.window == nil {fmt.eprintln("kuraokami: window:", sdl.GetError()); os.exit(1)}
 	glctx: sdl.GLContext
@@ -1826,6 +1829,18 @@ main :: proc() {
 		p := ctl_socket_path()
 		if ctl_serve(p) do app.ctl_path = strings.clone(p)
 	}
+	// Map at the configured size in cells: the shell's first size query already sees it (no resize after the WM shows the window).
+	if !app.quick && (cfg.window_cols > 0 || cfg.window_rows > 0) {
+		w, h: c.int
+		_ = sdl.GetWindowSize(app.window, &w, &h)
+		d, pad := app.density, 2 * cfg.padding
+		tabbar := fonts.cell_h + 14 if tabbar_visible() else 0
+		if cfg.window_cols > 0 do w = c.int(math.ceil(f32(cfg.window_cols * fonts.cell_w + pad + agent_sidebar_w()) / d))
+		if cfg.window_rows > 0 do h = c.int(math.ceil(f32(cfg.window_rows * fonts.cell_h + pad + tabbar) / d))
+		_ = sdl.SetWindowSize(app.window, w, h)
+	}
+	_ = sdl.ShowWindow(app.window)
+	_ = sdl.SyncWindow(app.window) // SetWindowSize is asynchronous in SDL3: commit it before the first pane is sized
 	if !(cfg.restore_session && len(app.exec_argv) == 0 && !app.quick && session_restore()) do new_tab()
 	if len(app.tabs) == 0 {fmt.eprintln("kuraokami: failed to spawn shell"); os.exit(1)}
 	_ = sdl.StartTextInput(app.window)

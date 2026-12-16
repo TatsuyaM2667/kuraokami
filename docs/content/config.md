@@ -50,6 +50,8 @@ keybind = ctrl+shift+t=new_tab   # 同じキーを何度も書けるものもあ
 | キー | 既定値 | 説明 |
 |---|---|---|
 | `window-padding` | `24` | 余白（ピクセル）。0〜200 |
+| `window-columns` | — | 起動時のウィンドウの幅（文字数）。1〜1000。未指定なら 960×600 ポイント |
+| `window-rows` | — | 起動時のウィンドウの高さ（行数）。1〜500。タブバーと余白の分は自動で足される。**起動時のみ**（タイル型 WM では WM の配置が優先） |
 | `tab-bar` | `always` | `always` / `auto`（2 枚以上で表示）/ `never` |
 | `cursor-style` | `bar` | `block` / `underline` / `bar` |
 | `cursor-blink` | `true` | 点滅（30 秒操作がなければ止まる） |
@@ -88,7 +90,7 @@ keybind = ctrl+shift+t=new_tab   # 同じキーを何度も書けるものもあ
 |---|---|---|
 | `scrollback-limit` | `10000` | スクロールバックの行数。0〜1000000 |
 | `copy-on-select` | `true` | 選択したら PRIMARY 選択（中クリック貼り付け）にコピー |
-| `clipboard-write` | `allow` | プログラムからの OSC 52 によるクリップボード書き込みを許す |
+| `clipboard-write` | `allow` | プログラムからの OSC 52 によるクリップボード書き込みを許す。読み取り（`OSC 52 ; ?`）は常に拒否 |
 | `clipboard-paste-protection` | `true` | 改行を含む貼り付けを、アプリが括弧付き貼り付け（mode 2004）を有効にしていないときに確認する。制御文字は常に取り除く |
 
 ## 通知とクイックターミナル
@@ -123,6 +125,7 @@ keybind = ctrl+shift+t=new_tab   # 同じキーを何度も書けるものもあ
 | 項目 | 反映 |
 |---|---|
 | `renderer` | 再起動後 |
+| `window-columns`、`window-rows` | 次回起動時 |
 | `command`、`shell-integration`、`shell-preset` | 次に開いたタブから |
 | `startup-fetch`、`fetch-*` | 次回起動時 |
 | `scrollback-limit` | 次に開いたタブから |

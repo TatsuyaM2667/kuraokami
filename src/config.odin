@@ -19,6 +19,8 @@ Config :: struct {
 	scrollback:         int,
 	shell:              string,
 	padding:            int,
+	window_cols:        int, // initial window size in cells (0 = default 960x600 points)
+	window_rows:        int,
 	copy_on_select:     bool,
 	cursor_style:       int,
 	// animation
@@ -199,6 +201,10 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			cfg.shell = strings.clone(v)
 		case "window-padding":
 			if n, ok := strconv.parse_int(v); ok do cfg.padding = clamp(n, 0, 200)
+		case "window-columns":
+			if n, ok := strconv.parse_int(v); ok do cfg.window_cols = clamp(n, 0, 1000)
+		case "window-rows":
+			if n, ok := strconv.parse_int(v); ok do cfg.window_rows = clamp(n, 0, 500)
 		case "copy-on-select":
 			cfg.copy_on_select = parse_bool(v)
 		case "cursor-style":
