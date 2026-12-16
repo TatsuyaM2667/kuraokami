@@ -126,7 +126,7 @@ test_osc :: proc(tt: ^testing.T) {
 	defer {term_destroy(t); free(t)}
 	feed(t, "\x1b]2;my title\x07\x1b]8;;https://x.y\x1b\\L\x1b]8;;\x1b\\\x1b]52;c;aGk=\x07\x1b]133;A\x07")
 	testing.expect_value(tt, t.title, "my title")
-	testing.expect(tt, row(t, 0)[0].link != 0)
+	testing.expect(tt, cell_link(row(t, 0)[0]) != 0)
 	testing.expect_value(tt, t.clipboard_set, "hi")
 	testing.expect_value(tt, len(t.prompts), 1)
 	feed(t, "\x1b]11;?\x1b\\")
@@ -502,4 +502,30 @@ test_fast_paths_match_bytewise :: proc(tt: ^testing.T) {
 		testing.expect_value(tt, line_text(a, y), line_text(b, y))
 		for x in 0 ..< 17 do testing.expect(tt, row(a, y)[x] == row(b, y)[x])
 	}
+}
+
+@(test)
+test_cell_packing :: proc(tt: ^testing.T) {
+	c: Cell
+	c.ch, c.wide, c.fg, c.bg = CLUSTER_BASE + 65535, 3, 0xffffff, DEF_BG
+	set_link(&c, MAX_LINKS - 1)
+	c.attr_bits = attr_mask({.Bold, .Strike})
+	testing.expect_value(tt, c.ch, CLUSTER_BASE + 65535)
+	testing.expect_value(tt, c.wide, 3)
+	testing.expect_value(tt, c.fg, 0xffffff)
+	testing.expect_value(tt, c.bg, DEF_BG)
+	testing.expect_value(tt, cell_link(c), MAX_LINKS - 1)
+	testing.expect(tt, attrs(c) == {.Bold, .Strike})
+	// The tag bits tell default, palette and RGB apart (default colors also carry the PAL bit).
+	testing.expect(tt, DEF_FG & DEF == DEF && DEF_BG & DEF == DEF)
+	testing.expect(tt, (PAL | 255) & DEF == PAL && 0xffffff & PAL == 0)
+	t := mk(10, 2)
+	defer {term_destroy(t); free(t)}
+	feed(t, "\x1b[1;3;9;38;5;200;48;2;1;2;3mA\x1b[22;23mB\x1b[0mC")
+	a, b, cc := row(t, 0)[0], row(t, 0)[1], row(t, 0)[2]
+	testing.expect(tt, attrs(a) == {.Bold, .Italic, .Strike})
+	testing.expect_value(tt, a.fg, PAL | 200)
+	testing.expect_value(tt, a.bg, 0x010203)
+	testing.expect(tt, attrs(b) == {.Strike})
+	testing.expect(tt, attrs(cc) == {} && cc.fg == DEF_FG && cc.bg == DEF_BG)
 }

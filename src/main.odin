@@ -1453,7 +1453,7 @@ url_allowed :: proc(u: string) -> bool {
 url_at :: proc(t: ^Term, x, y: int) -> string {
 	l := view_line(t, y)
 	if l == nil do return ""
-	if l[x].link != 0 && int(l[x].link) < len(t.links) do return strings.clone(t.links[l[x].link], context.temp_allocator)
+	if id := cell_link(l[x]); id != 0 && int(id) < len(t.links) do return strings.clone(t.links[id], context.temp_allocator)
 	stop :: proc(r: rune) -> bool {return r <= ' ' || strings.contains_rune("\"'<>`|", r)}
 	if stop(l[x].ch) do return ""
 	x0, x1 := x, x

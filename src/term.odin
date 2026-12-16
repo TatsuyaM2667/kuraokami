@@ -11,9 +11,11 @@ import "core:time"
 import "core:unicode"
 import "core:unicode/utf8"
 
-// Color encoding: bit 31 = palette index (low byte), bit 30 = default (0 fg, 1 bg), else 0xRRGGBB.
-PAL :: u32(1 << 31)
-DEF :: u32(1 << 30)
+// Color encoding (25 bits, so it packs into a Cell): 0xRRGGBB, or bit 24 set = special:
+// palette index in the low byte (PAL), or with bit 8 also set the default color (DEF: bit 0 = 0 fg, 1 bg).
+// Test DEF first: a default color also has the PAL bit.
+PAL :: u32(1 << 24)
+DEF :: u32(1 << 24 | 1 << 8)
 DEF_FG :: DEF | 0
 DEF_BG :: DEF | 1
 
@@ -32,19 +34,40 @@ Attr :: enum u8 {
 }
 Attrs :: bit_set[Attr;u8]
 
+// 12 bytes, not 16: the scrollback is memory-bandwidth bound. Three u32 bit_fields (integer-backed
+// fields compile to plain shifts and masks). Use c.ch, c.fg, c.bg, c.wide directly; the attributes are a
+// raw byte (a bit_set cannot be a bit_field member): attrs() reads them, attr_bits is the storage;
+// the 14-bit link id spans two words: cell_link() / set_link().
 Cell :: struct {
-	ch:     rune,
-	fg, bg: u32,
-	attr:   Attrs,
-	wide:   u8, // 0 normal, 1 wide head, 2 wide tail, 3 spacer left when a wide char wrapped
-	link:   u16, // OSC 8 hyperlink id (0 none)
+	using _a: bit_field u32 {
+		ch:        rune | 22, // code point, or CLUSTER_BASE + cluster index (< 65536)
+		wide:      u8   | 2, // 0 normal, 1 wide head, 2 wide tail, 3 spacer left when a wide char wrapped
+		attr_bits: u8   | 8, // Attrs
+	},
+	using _b: bit_field u32 {
+		fg:      u32 | 25,
+		link_hi: u16 | 7,
+	},
+	using _c: bit_field u32 {
+		bg:      u32 | 25,
+		link_lo: u16 | 7,
+	},
+}
+#assert(size_of(Cell) == 12)
+
+MAX_LINKS :: 1 << 14 // OSC 8 ids (0 = no link)
+
+attrs :: #force_inline proc "contextless" (c: Cell) -> Attrs {return transmute(Attrs)c.attr_bits}
+attr_mask :: #force_inline proc "contextless" (a: Attrs) -> u8 {return transmute(u8)a}
+cell_link :: #force_inline proc "contextless" (c: Cell) -> u16 {return c.link_hi << 7 | c.link_lo}
+set_link :: #force_inline proc "contextless" (c: ^Cell, id: u16) {c.link_hi, c.link_lo = id >> 7, id & 0x7f}
+
+mk_cell :: #force_inline proc "contextless" (ch: rune, fg, bg: u32) -> (c: Cell) {
+	c.ch, c.fg, c.bg = ch, fg, bg
+	return
 }
 
-BLANK :: Cell {
-	ch = ' ',
-	fg = DEF_FG,
-	bg = DEF_BG,
-}
+BLANK :: Cell{_a = {ch = ' '}, _b = {fg = DEF_FG}, _c = {bg = DEF_BG}}
 
 Line :: struct {
 	cells:   []Cell,
@@ -276,7 +299,7 @@ row_ln :: #force_inline proc(t: ^Term, y: int) -> ^Line {
 
 blank_cell :: #force_inline proc(t: ^Term) -> Cell {
 	// Erased cells take the current background (BCE), like xterm.
-	return Cell{ch = ' ', fg = t.pen.fg, bg = t.pen.bg}
+	return mk_cell(' ', t.pen.fg, t.pen.bg)
 }
 
 clear_cells :: proc(t: ^Term, l: []Cell) {
@@ -350,7 +373,7 @@ linefeed :: proc(t: ^Term) {
 // ---------- resize & reflow ----------
 
 is_blank :: #force_inline proc(c: Cell) -> bool {
-	return c.ch == ' ' && c.bg == DEF_BG && c.attr == {} && c.link == 0
+	return c.ch == ' ' && c.bg == DEF_BG && c.attr_bits == 0 && cell_link(c) == 0
 }
 
 // Rewrap every logical line of the primary screen to the new width, tracking the cursor.
@@ -607,7 +630,7 @@ put_ascii :: proc(t: ^Term, b: u8) {
 	if c.wide != 0 {put_char(t, rune(b)); return} 	// overwriting part of a wide char: slow path cleans up
 	c^ = t.pen
 	c.ch = rune(b)
-	c.link = t.cur_link
+	set_link(c, t.cur_link)
 	t.last_char = rune(b)
 	if t.cx + 1 >= t.cols do t.wrap_pending = true
 	else do t.cx += 1
@@ -625,7 +648,7 @@ put_ascii_run :: proc(t: ^Term, s: []u8) {
 		span := l[t.cx:t.cx + n]
 		for c in span do if c.wide != 0 {put_ascii(t, s[0]); s = s[1:]; continue outer}
 		c := t.pen
-		c.link = t.cur_link
+		set_link(&c, t.cur_link)
 		for &dst, i in span {c.ch = rune(s[i]); dst = c}
 		t.last_char = rune(s[n - 1])
 		if t.cx + n >= t.cols {t.cx = t.cols - 1; t.wrap_pending = true} else do t.cx += n
@@ -684,7 +707,7 @@ put_char :: proc(t: ^Term, ch: rune) {
 	if l[t.cx].wide == 1 && t.cx + 1 < t.cols do l[t.cx + 1] = blank_cell(t)
 	c := t.pen
 	c.ch = ch
-	c.link = t.cur_link
+	set_link(&c, t.cur_link)
 	c.wide = 1 if w == 2 else 0
 	l[t.cx] = c
 	if w == 2 {
@@ -749,11 +772,7 @@ term_feed :: proc(t: ^Term, data: []u8) {
 			if b >= 0x20 && b < 0x30 {t.inter = b; continue}
 			if t.inter == '(' do t.charset_g0_line = b == '0'
 			else if t.inter == '#' && b == '8' {
-				for y in 0 ..< t.rows do for &c in row(t, y) do c = Cell {
-					ch = 'E',
-					fg = DEF_FG,
-					bg = DEF_BG,
-				}
+				for y in 0 ..< t.rows do for &c in row(t, y) do c = mk_cell('E', DEF_FG, DEF_BG)
 			}
 			t.state = .Ground
 		case .Csi:
@@ -1231,50 +1250,50 @@ sgr_color :: proc(t: ^Term, i: ^int) -> (u32, bool) {
 
 sgr :: proc(t: ^Term) {
 	if t.nparams == 0 {
-		t.pen.fg, t.pen.bg, t.pen.attr = DEF_FG, DEF_BG, {}
+		t.pen.fg, t.pen.bg, t.pen.attr_bits = DEF_FG, DEF_BG, 0
 		return
 	}
 	for i := 0; i < t.nparams; i += 1 {
 		p := t.params[i]
 		switch p {
 		case 0:
-			t.pen.fg, t.pen.bg, t.pen.attr = DEF_FG, DEF_BG, {}
+			t.pen.fg, t.pen.bg, t.pen.attr_bits = DEF_FG, DEF_BG, 0
 		case 1:
-			t.pen.attr += {.Bold}
+			t.pen.attr_bits |= attr_mask({.Bold})
 		case 2:
-			t.pen.attr += {.Dim}
+			t.pen.attr_bits |= attr_mask({.Dim})
 		case 3:
-			t.pen.attr += {.Italic}
+			t.pen.attr_bits |= attr_mask({.Italic})
 		case 4:
 			if i + 1 < t.nparams && t.sub[i + 1] {
-				if t.params[i + 1] == 0 do t.pen.attr -= {.Underline}
-				else do t.pen.attr += {.Underline}
+				if t.params[i + 1] == 0 do t.pen.attr_bits &~= attr_mask({.Underline})
+				else do t.pen.attr_bits |= attr_mask({.Underline})
 				i += 1
-			} else do t.pen.attr += {.Underline}
+			} else do t.pen.attr_bits |= attr_mask({.Underline})
 		case 5, 6:
-			t.pen.attr += {.Blink}
+			t.pen.attr_bits |= attr_mask({.Blink})
 		case 7:
-			t.pen.attr += {.Inverse}
+			t.pen.attr_bits |= attr_mask({.Inverse})
 		case 8:
-			t.pen.attr += {.Hidden}
+			t.pen.attr_bits |= attr_mask({.Hidden})
 		case 9:
-			t.pen.attr += {.Strike}
+			t.pen.attr_bits |= attr_mask({.Strike})
 		case 21:
-			t.pen.attr += {.Underline}
+			t.pen.attr_bits |= attr_mask({.Underline})
 		case 22:
-			t.pen.attr -= {.Bold, .Dim}
+			t.pen.attr_bits &~= attr_mask({.Bold, .Dim})
 		case 23:
-			t.pen.attr -= {.Italic}
+			t.pen.attr_bits &~= attr_mask({.Italic})
 		case 24:
-			t.pen.attr -= {.Underline}
+			t.pen.attr_bits &~= attr_mask({.Underline})
 		case 25:
-			t.pen.attr -= {.Blink}
+			t.pen.attr_bits &~= attr_mask({.Blink})
 		case 27:
-			t.pen.attr -= {.Inverse}
+			t.pen.attr_bits &~= attr_mask({.Inverse})
 		case 28:
-			t.pen.attr -= {.Hidden}
+			t.pen.attr_bits &~= attr_mask({.Hidden})
 		case 29:
-			t.pen.attr -= {.Strike}
+			t.pen.attr_bits &~= attr_mask({.Strike})
 		case 30 ..= 37:
 			t.pen.fg = PAL | u32(p - 30)
 		case 38:
@@ -1373,7 +1392,7 @@ osc_dispatch :: proc(t: ^Term) {
 		if uri == "" || len(uri) > 4096 do t.cur_link = 0
 		else if id, ok := t.link_ids[uri]; ok do t.cur_link = id
 		else // same URI reuses its id (ls --hyperlink repeats them)
-		if len(t.links) >= 65535 do t.cur_link = 0
+		if len(t.links) >= MAX_LINKS do t.cur_link = 0
 		else {
 			owned := strings.clone(uri)
 			append(&t.links, owned)
@@ -1523,8 +1542,8 @@ scroll_view :: proc(t: ^Term, delta: int) {
 }
 
 resolve :: proc(t: ^Term, c: u32, is_fg: bool) -> u32 {
+	if c & DEF == DEF do return t.fg_color if c & 1 == 0 else t.bg_color
 	if c & PAL != 0 do return t.palette[c & 0xff]
-	if c & DEF != 0 do return t.fg_color if c & 1 == 0 else t.bg_color
 	return c
 }
 

@@ -677,8 +677,8 @@ snap_text :: proc(s: ^Snap, ch: rune, buf: ^[4]u8) -> string {
 }
 
 snap_resolve :: #force_inline proc(s: ^Snap, c: u32) -> u32 {
+	if c & DEF == DEF do return s.fg if c & 1 == 0 else s.bg
 	if c & PAL != 0 do return s.palette[c & 0xff]
-	if c & DEF != 0 do return s.fg if c & 1 == 0 else s.bg
 	return c
 }
 
@@ -717,8 +717,9 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			if cell.wide == 2 do continue
 			fg := snap_resolve(&s, cell.fg)
 			bg := snap_resolve(&s, cell.bg)
-			if .Bold in cell.attr && cell.fg & PAL != 0 && cell.fg & 0xff < 8 do fg = s.palette[(cell.fg & 0xff) + 8]
-			inv := .Inverse in cell.attr
+			attr := attrs(cell)
+			if .Bold in attr && cell.fg & DEF == PAL && cell.fg & 0xff < 8 do fg = s.palette[(cell.fg & 0xff) + 8]
+			inv := .Inverse in attr
 			if s.reverse do inv = !inv
 			if inv do fg, bg = bg, fg
 			is_default_bg := bg == bgdef && !inv
@@ -742,22 +743,22 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			   x == s.cx {
 				fg = bg
 			}
-			if .Dim in cell.attr do fg = mix(fg, bg, 0.4)
+			if .Dim in attr do fg = mix(fg, bg, 0.4)
 			px := f32(r.x + x * cw)
 			wcells := 2 if cell.wide == 1 else 1
 			if !is_default_bg do quad(&ren.bg, px, py, px + f32(cw * wcells), py + f32(ch), rgba(bg, cell_alpha))
-			if cell.ch > ' ' && .Hidden not_in cell.attr {
+			if cell.ch > ' ' && .Hidden not_in attr {
 				paint[x] = {
 					fg,
-					(1 if .Bold in cell.attr else 0) | (2 if .Italic in cell.attr else 0),
+					(1 if .Bold in attr else 0) | (2 if .Italic in attr else 0),
 					true,
 				}
 			}
-			if .Underline in cell.attr || cell.link != 0 {
+			if .Underline in attr || cell_link(cell) != 0 {
 				uy := py + f32(fonts.ascent) + 2
 				quad(&ren.fg, px, uy, px + f32(cw * wcells), uy + 1, rgba(fg))
 			}
-			if .Strike in cell.attr {
+			if .Strike in attr {
 				sy := py + f32(ch) / 2
 				quad(&ren.fg, px, sy, px + f32(cw * wcells), sy + 1, rgba(fg))
 			}
