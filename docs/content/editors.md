@@ -22,6 +22,19 @@
 kuraokami --working-directory /path/to/project    # 短縮形: -d
 ```
 
+### 詳解: `--shell` の中で起きていること
+
+`kuraokami --shell` は、次の順に処理して、最後に自分自身をシェルに置き換えます。
+
+1. 設定を読む（`config_load`）
+2. シェル統合のスクリプトを展開する（`install_shell_integration`。`~/.local/share/kuraokami` などに書き出す）
+3. 画像・動画のロゴの指定を外す（文字のロゴは残す）
+4. `-d` があればそのディレクトリに移る
+5. 起動するシェルと環境変数（`ZDOTDIR`、`XDG_DATA_DIRS`、`TERM_PROGRAM` など）を、ウィンドウを開くときと**同じ関数**（`shell_argv`）で組み立てる
+6. `execve` で、kuraokami のプロセスをシェルに置き換える
+
+SDL、OpenGL、フォントは一切初期化しません。プロセスが置き換わるので、エディタから見ると「シェルを直接起動した」のと同じで、kuraokami のプロセスは残りません。統合の仕組みがウィンドウ版と同じ関数を通るので、プロンプトや予測入力の動きも同じになります。
+
 ### Zed
 
 Zed の**タスク**として登録し、キーに割り当てます。

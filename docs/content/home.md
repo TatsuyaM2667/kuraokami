@@ -22,6 +22,7 @@
 <a class="card" href="#/everyday"><div class="card-title">2. 毎日使う</div><p>タブ、分割、検索、コマンドパレット、IME。手に馴染ませるための操作集。</p></a>
 <a class="card" href="#/config"><div class="card-title">3. 自分のものにする</div><p>全設定・全キーバインド・全制御シーケンスのリファレンス。</p></a>
 <a class="card" href="#/architecture"><div class="card-title">4. 中身を理解する</div><p>VT パーサ、リフロー、Unicode、フォント、GPU 描画、IME、セキュリティを実装レベルで。</p></a>
+<a class="card" href="#/internals"><div class="card-title">5. 研究する</div><p>GC なしで速い理由、データ配置、SIMD、並行性の論証、計測の方法論。各ページの「詳解」節と参考文献へ。</p></a>
 </div>
 
 ## kuraokami の特徴
@@ -29,7 +30,7 @@
 | | |
 |---|---|
 | **速い** | 50 MB のテキストを約 0.7〜0.8 秒で処理。描画は PTY の読み取りを止めない設計 |
-| **軽い** | 単一バイナリ約 1.4 MB。直接依存は SDL3・FreeType・fontconfig・libc のみ |
+| **軽い** | 単一バイナリ約 1.6 MB。直接依存は SDL3・FreeType・fontconfig・libc のみ |
 | **静か（省電力）** | 何も起きていないときは完全に眠る。タイマーもポーリングもない |
 | **美しい** | すりガラスの半透明、カーソルの残像、スムーススクロール、カスタムシェーダー |
 | **日本語に強い** | IME のインライン変換、全角幅、書記素クラスタ、フォントの自動フォールバック |
