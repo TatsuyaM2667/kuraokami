@@ -146,6 +146,61 @@ push_wake :: proc() {
 
 `atomic_exchange` で「未処理の起床通知があるか」を確かめ、あれば何もしません。毎秒何万回 `read()` しても、SDL のイベントキューに積まれる起床は**UI が処理する回数まで**に圧縮されます。UI は起きたら `wake_pending` を `false` に戻します。
 
+## 詳解: 並行性の正しさ
+
+ここでは、上の設計が「デッドロックしない」「起床を取りこぼさない」「解放後の使用が起きない」ことを、コードに基づいて論証します。
+
+### ロックの順序とデッドロックの不在
+
+各スレッドが取りうるロックの組み合わせは次のとおりです。
+
+| スレッド | 取るロック | 入れ子 |
+|---|---|---|
+| reader | `t.mu` → 外す → `t.wmu`（応答の書き込み） | なし（`t.mu` を外してから `pty_write`） |
+| writer | `t.wmu` だけ | なし |
+| UI | `t.mu`、`t.wmu`、`ctl_mu` | `t.mu` を持ったまま `pty_write`（`t.wmu`）を呼んでもよい（下の議論で、その場合も安全であることを示す） |
+| ctl | `ctl_mu` だけ | なし |
+
+ロックの「持ったまま取る」関係を有向グラフにすると、辺は `t.mu → t.wmu` だけです。`t.wmu` を持ったまま他のロックを取る場所はありません（`pty_write` と `writer_proc` は `t.wmu` の中で何も呼ばない）。グラフに閉路がないので、デッドロックは起きません［Coffman et al. 1971 の循環待ちの条件］。
+
+さらに、`t.wmu` を持つ時間は「キューに追加する」か「2 つのバッファを入れ替える」だけです。どちらもシステムコールを含みません。ブロックしうる `write()` は、ロックを外してから呼びます。
+
+### 起床を取りこぼさないこと
+
+起床の通知は、次の 2 つの手順でできています。
+
+```text
+reader:  lock(mu); feed; dirty = true; unlock(mu);  if !exchange(pending, true) { PushEvent }
+UI:      イベントを受ける → store(pending, false) → … → lock(mu); dirty を見てスナップショット; dirty = false; unlock(mu)
+```
+
+**主張**: reader が書き込んだ内容は、必ずいずれかのフレームで描かれる。
+
+**論証**: reader の書き込み W について、UI の `store(pending, false)`（以下 R）との前後で場合を分けます。
+
+1. **W の `exchange` が R より後**: `exchange` は false を読むので、新しいイベントを積む。UI はそのイベントで再び起き、W を含むスナップショットを取る
+2. **W の `exchange` が R より前**: R の後に、UI はロックを取ってスナップショットを取る。W は `unlock(mu)` の前に `dirty = true` を書いており、UI の `lock(mu)` は R の後なので、UI は W の内容と `dirty = true` を必ず見る
+
+どちらの場合も W は描かれます。この論証が成り立つのは、**R をスナップショットより前に行う**順序になっているからです（`process_wake` の最初の行）。逆に、スナップショットの後に R を行うと、「スナップショットと R の間に来た W」の `exchange` が true を読んでイベントを積まず、その後の R で通知が消えて、W が次の出力まで描かれなくなります。
+
+### 解放後の使用が起きないこと
+
+`Term` を触るスレッドは UI、reader、writer の 3 つで、それぞれが参照を 1 つずつ持ちます（`refs = 3`）。
+
+- 各スレッドは、自分の参照を `term_release` で手放した後は `Term` に触らない（reader と writer は、手放すことがスレッド関数の最後の処理）
+- `atomic_sub` は手放す前の値を返すので、値 1 を見たスレッドはちょうど 1 つだけ。そのスレッドだけが解放する
+- fd を閉じるのも解放と同じ場所なので、まだ `read(fd)` しているスレッドがある間に fd 番号が再利用されることはない
+
+### 書き込みキューのあふれ
+
+`pty_write` は、キューの合計が 64 MiB（`MAX_WRITE_QUEUE`）を超える追加を**丸ごと捨てます**（途中まで入れることはしない）。途中まで入れると、エスケープシーケンスや UTF-8 の途中で切れたバイト列がアプリに届き、入力が壊れるからです。捨てるのは、アプリが 64 MiB 分も入力を読まずに止まっている異常な場合だけです。
+
+## 参考文献
+
+- Coffman, E. G., Elphick, M., & Shoshani, A. (1971). System Deadlocks. *ACM Computing Surveys*, 3(2), 67–78.
+- Herlihy, M., & Shavit, N. (2012). *The Art of Multiprocessor Programming* (rev. ed.). Morgan Kaufmann. — 線形化可能性、ロックの設計
+- Kerrisk, M. (2010). *The Linux Programming Interface*. No Starch Press. — PTY、`close` と fd の再利用、シグナル
+
 ## ソースファイルの地図
 
 | ファイル | 内容 |
@@ -167,6 +222,9 @@ push_wake :: proc() {
 | `pty_queue.odin` | 書き込みキューと writer スレッド |
 | `watch_linux.odin` / `watch_other.odin` | 設定ファイルの監視 |
 | `png_write.odin` | PNG の書き出し（ロゴのキャッシュ用） |
+| `image_compat.odin` | 画像ライブラリの差を吸収する小さな関数 |
+| `cell_store.odin` | 行を空白で埋めるループ（AVX2 版と標準版を起動時に選ぶ） |
 | `term_test.odin` | テスト |
+| `bench_test.odin` | パーサのベンチマーク（`-define:BENCH=true` のときだけ動く） |
 
-全体で約 9000 行です。
+全体で約 9,600 行（テストを含む）です。

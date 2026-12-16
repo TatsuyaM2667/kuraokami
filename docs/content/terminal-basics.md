@@ -103,6 +103,86 @@ OS はこの配線の途中で**行規律（line discipline）**という処理�
 
 という、非常に強い**互換性**を持っています。新しいターミナルは古い仕様を守りつつ、Kitty graphics protocol（画像）や OSC 8（ハイパーリンク）のような**拡張**を少しずつ足していく形で進化しています。kuraokami も同じ方針です（[制御シーケンス](#/sequences)）。
 
+## 詳解: カーネルの中で起きていること
+
+ここからは、上の説明を OS の仕組みのレベルで正確に書き直します（Linux を中心に、POSIX の用語で）。
+
+### 行規律と termios
+
+PTY のマスターとスレーブの間には、カーネルの**行規律**（Linux では `n_tty`）が入っています。その動きは、スレーブ側の `termios` 構造体のフラグで決まります。
+
+| フラグ | 種類 | 有効なときの動き |
+|---|---|---|
+| `ICANON` | ローカル | **行単位の入力**（cooked モード）。Enter まで溜め、BS で消せる。無効なら 1 バイトずつ渡す（raw モード） |
+| `ECHO` | ローカル | 入力をカーネルが**エコーする** |
+| `ISIG` | ローカル | `^C` → `SIGINT`、`^Z` → `SIGTSTP`、`^\` → `SIGQUIT` に変換 |
+| `IXON` | 入力 | `^S` / `^Q` で出力を止める・再開する（フロー制御） |
+| `ICRNL` | 入力 | 入力の CR を LF に変換（Enter キーは CR を送るため） |
+| `OPOST` + `ONLCR` | 出力 | 出力の LF を **CR LF** に変換 |
+
+ここから、上の「キーを押してから」の説明を補正できます。
+
+- **zsh や bash の行編集（ZLE、readline）**は、`ICANON` と `ECHO` を**無効にした** raw モードで動きます。1 文字ごとに受け取り、自分でエコーし（プロンプトの再描画や補完のため）、Enter で `termios` を戻してからコマンドを実行します
+- **`cat` のような普通のプログラム**を実行している間は cooked モードです。エコーはカーネルが行い、プログラムは Enter まで何も受け取りません
+- プログラムが `printf("a\n")` と書いても、kuraokami に届くのは `a\r\n` です（`ONLCR`）。kuraokami の LF が「改行（下へ移動）」だけを意味し、CR が「行頭へ移動」を意味する（VT100 と同じ）にもかかわらず表示が崩れないのは、このためです
+
+### セッション、制御端末、ジョブ制御
+
+`forkpty` は、子プロセスで次のことを行います。
+
+1. `setsid()` で新しい**セッション**を作り、そのリーダーになる
+2. スレーブを開いて、セッションの**制御端末**にする（`TIOCSCTTY`）
+3. 標準入力・出力・エラーをスレーブにつなぐ
+
+シェルは、実行するコマンドごとに**プロセスグループ**を作り、フォアグラウンドのグループを `tcsetpgrp` で端末に登録します。`ISIG` で作られたシグナルは、**フォアグラウンドのプロセスグループ全体**に送られます。`cmd1 | cmd2` の両方が `^C` で止まるのはこのためです。
+
+| 出来事 | シグナル | 送り先 |
+|---|---|---|
+| `^C` | `SIGINT` | フォアグラウンドのグループ |
+| `^Z` | `SIGTSTP` | フォアグラウンドのグループ |
+| ウィンドウの大きさの変更（kuraokami が `TIOCSWINSZ`） | `SIGWINCH` | フォアグラウンドのグループ |
+| ペインを閉じる（マスターを閉じる / 子に `SIGHUP`） | `SIGHUP` | セッションのリーダー（シェル）→ シェルがジョブに転送 |
+| バックグラウンドのジョブが端末に書く（`TOSTOP` 有効時） | `SIGTTOU` | そのグループ |
+
+kuraokami がウィンドウの大きさを変えるときは、`ioctl(fd, TIOCSWINSZ, {rows, cols, …})` を呼ぶだけです。カーネルが `SIGWINCH` を送り、アプリは `TIOCGWINSZ` で新しい大きさを読んで描き直します。
+
+### バッファとフロー制御
+
+| 場所 | 大きさ（Linux） | あふれたとき |
+|---|---|---|
+| 行規律の入力バッファ（cooked モード） | 4,096 バイト | それ以上は捨てる（1 行の上限） |
+| PTY のマスター → スレーブ、スレーブ → マスター | 数十 KiB 程度（カーネルのバージョンによる） | 書く側の `write()` がブロックする |
+
+出力側のバッファが埋まると、**プログラム側の `write()` がブロック**します。これが、ターミナルの描画や解析が遅いと `cat` そのものが遅くなる理由です。kuraokami の読み取りスレッドが専用であるのは、このバッファを常に空けておき、プログラムを待たせないためです。
+
+逆向き（kuraokami → プログラム）のバッファが埋まると、kuraokami の `write()` がブロックします。これが、書き込みを専用のスレッドとキューに分けている理由です（[全体アーキテクチャ](#/architecture)）。
+
+### 7 ビットと 8 ビットの制御文字
+
+ECMA-48 は、制御機能を 2 つの集合で定義しています。
+
+| 集合 | 範囲 | 例 |
+|---|---|---|
+| C0 | 0x00〜0x1F | BEL、BS、HT、LF、CR、ESC |
+| C1 | 0x80〜0x9F（8 ビット）、または `ESC` + 0x40〜0x5F（7 ビット） | CSI = 0x9B = `ESC [`、OSC = 0x9D = `ESC ]`、ST = 0x9C = `ESC \` |
+
+UTF-8 では 0x80〜0x9F は**継続バイト**なので、8 ビットの C1 は UTF-8 と両立しません。kuraokami は（現在の多くのターミナルと同じく）7 ビットの形だけを受け付けます。8 ビットの 0x9B は、不正な UTF-8 として U+FFFD になります。
+
+### Windows の ConPTY
+
+Windows にはもともと PTY がなく、コンソール API（画面のバッファを直接読み書きする関数群）が使われてきました。ConPTY（Windows 10 1809 以降）は、コンソール API を使うプログラムの画面を**VT シーケンスに変換して**パイプに流す仕組みです。
+
+- kuraokami から見ると、パイプの向こうが UNIX の PTY のように見える
+- ただし、ConPTY 自身が画面を持ち、その差分を VT に変換して送るので、プログラムが出したバイト列がそのまま届くとは限らない（再描画の最適化や、カーソル移動の書き換えが入る）
+
+## 参考文献
+
+- Kerrisk, M. (2010). *The Linux Programming Interface*, Chapter 34 (Process Groups, Sessions, and Job Control), 62 (Terminals), 64 (Pseudoterminals).
+- Akesson, L. (2008). [The TTY demystified](https://www.linusakesson.net/programming/tty/).
+- [termios(3)](https://man7.org/linux/man-pages/man3/termios.3.html)、[pty(7)](https://man7.org/linux/man-pages/man7/pty.7.html)
+- [ECMA-48](https://ecma-international.org/publications-and-standards/standards/ecma-48/) — C0 と C1 の定義
+- Microsoft. [Windows Command-Line: Introducing the Windows Pseudo Console (ConPTY)](https://devblogs.microsoft.com/commandline/windows-command-line-introducing-the-windows-pseudo-console-conpty/)
+
 ## まとめ
 
 - ターミナルは「窓」、シェルは「通訳」。間を PTY がつなぐ
