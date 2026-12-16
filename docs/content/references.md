@@ -54,3 +54,19 @@
 - [The TTY demystified](https://www.linusakesson.net/programming/tty/) — TTY・PTY・セッション・シグナルの全体像
 - [Anatomy of a Terminal Emulator](https://poor.dev/blog/terminal-anatomy/) — ターミナルの構成要素
 - [Text Rendering Hates You](https://faultlore.com/blah/text-hates-you/) — 文字描画の難しさ
+
+## 性能・メモリ管理（論文）
+
+詳しい使いどころは [速さの理論と実装（詳解）](#/internals) を参照してください。
+
+| 資料 | 内容 |
+|---|---|
+| Tofte & Talpin (1997) *Region-Based Memory Management* | アリーナによる一括解放（フレームごとの `free_all`）の理論 |
+| Hertz & Berger (2005) *Quantifying the Performance of Garbage Collection vs. Explicit Memory Management* | GC が明示的な管理と同じ速さを出すのに要るヒープの大きさ |
+| Jones, Hosking & Moss (2023) *The Garbage Collection Handbook* | GC の停止・ライトバリア・空間コスト |
+| [Drepper (2007) What Every Programmer Should Know About Memory](https://people.freebsd.org/~lstewart/articles/cpumemory.pdf) | キャッシュとメモリ帯域 |
+| Lemire & Keiser (2021) *Validating UTF-8 In Less Than One Instruction Per Byte* | SIMD による UTF-8 検証 |
+| Warren (2012) *Hacker's Delight* | 1 回の比較で範囲を判定する技法 |
+| DeMillo, Lipton & Sayward (1978) *Hints on Test Data Selection* | 変異テスト |
+| Mytkowicz et al. (2009) *Producing Wrong Data Without Doing Anything Obviously Wrong!* | 計測の偏り |
+| Kalibera & Jones (2013) *Rigorous Benchmarking in Reasonable Time* | 繰り返し計測の設計 |

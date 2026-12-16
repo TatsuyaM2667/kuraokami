@@ -37,6 +37,7 @@ const NAV = [
     ["graphics-protocol", "Kitty graphics と Sixel"],
     ["security", "セキュリティモデル"],
     ["performance", "パフォーマンス"],
+    ["internals", "速さの理論と実装（詳解）"],
   ]},
   { title: "開発", items: [
     ["contributing", "ビルドとコードの歩き方"],
