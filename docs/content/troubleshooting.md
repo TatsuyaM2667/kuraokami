@@ -55,6 +55,39 @@ kuraokami -e sh
 | 状態が「作業中」のまま | 出力が 1.5 秒以上止まれば戻る。止まらないアニメーションを出すツールは `kuraokami agent-state` で明示する |
 | `kuraokami ctl` が `KURAOKAMI_SOCKET is not set` | kuraokami の外（他のターミナル、tmux の中など）で実行している |
 
+## 詳解: 再現と診断の道具
+
+### 表示の不具合を、ウィンドウなしで再現する
+
+表示の不具合の多くは「あるバイト列を受け取った後の画面の状態」の問題です。ウィンドウを使わずに再現できます。
+
+1. **バイト列を記録する**: `script -q -c '問題のコマンド' out.log`（`out.log` にターミナルへの出力がそのまま入る）
+2. **最小にする**: `out.log` を半分ずつ削り、症状が残る最小の部分を探す（二分探索。1 MB のログでも 20 回ほどで数十バイトまで縮む）
+3. **テストにする**: 最小のバイト列を `term_test.odin` の `feed(t, "...")` に入れ、期待する画面を `line_text` で確かめる。GUI なしで `odin test` だけで再現できる
+
+### 描画の結果を画像で確かめる
+
+```sh
+SDL_VIDEODRIVER=offscreen KURAOKAMI_SHOT=/tmp/frame.png ./kuraokami -e sh -c 'printf "..."; sleep 1'
+```
+
+- `SDL_VIDEODRIVER=offscreen` は、画面に出さずに描く（ディスプレイのない環境や CI でも動く）
+- `KURAOKAMI_SHOT` は、毎フレームを PNG に書く
+- 描画の不具合（色、フォント、位置）を、目視ではなく画像の比較で確かめられる
+
+### 原因の場所を絞る
+
+| 疑い | 確かめ方 |
+|---|---|
+| 設定 | `XDG_CONFIG_HOME=$(mktemp -d) kuraokami`（空の設定で起動） |
+| シェルの設定 | `kuraokami -e sh`（統合もプリセットもない素のシェル） |
+| GPU ドライバ | `renderer = gles`、または `LIBGL_ALWAYS_SOFTWARE=1`（Mesa のソフトウェア描画）。これで直るならドライバの問題 |
+| フォント | `font-family = monospace`、`fc-match monospace` で実際に選ばれるフォントを確認 |
+| 入力 | `kuraokami -e cat -v`（押したキーがどんなバイト列になるかを表示） |
+| PTY の読み書き | `strace -f -e trace=read,write -p <pid>`（Linux） |
+| 性能 | `./build.sh debug` の後に `perf record -g` と `perf report`（[パフォーマンス](#/performance)） |
+| どのコミットで壊れたか | `git bisect`。各段階で上の最小のテストを走らせれば、自動化できる（`git bisect run`） |
+
 ## 報告するとき
 
 [GitHub の Issue](https://github.com/TatsuyaM2667/kuraokami/issues) に、次を添えてください。
