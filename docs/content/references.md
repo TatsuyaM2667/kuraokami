@@ -70,3 +70,23 @@
 | DeMillo, Lipton & Sayward (1978) *Hints on Test Data Selection* | 変異テスト |
 | Mytkowicz et al. (2009) *Producing Wrong Data Without Doing Anything Obviously Wrong!* | 計測の偏り |
 | Kalibera & Jones (2013) *Rigorous Benchmarking in Reasonable Time* | 繰り返し計測の設計 |
+
+## 各ページの「詳解」で参照している資料
+
+| 資料 | 使っているページ |
+|---|---|
+| Coffman, Elphick & Shoshani (1971) *System Deadlocks* | [全体アーキテクチャ](#/architecture)（デッドロックの不在） |
+| Herlihy & Shavit (2012) *The Art of Multiprocessor Programming* | [全体アーキテクチャ](#/architecture) |
+| Kerrisk (2010) *The Linux Programming Interface* | [ターミナルの基礎知識](#/terminal-basics)、[全体アーキテクチャ](#/architecture) |
+| [termios(3)](https://man7.org/linux/man-pages/man3/termios.3.html)、[pty(7)](https://man7.org/linux/man-pages/man7/pty.7.html) | [ターミナルの基礎知識](#/terminal-basics) |
+| ITU-T T.416 (1993) | [VT パーサと画面モデル](#/vt-parser)（SGR のコロン形式） |
+| The Unicode Standard, Chapter 3.9 | [VT パーサと画面モデル](#/vt-parser)（U+FFFD の置換） |
+| [Kuhn (2007) wcwidth()](https://www.cl.cam.ac.uk/~mgk25/ucs/wcwidth.c) | [Unicode と文字幅](#/unicode) |
+| Porter & Duff (1984) *Compositing Digital Images*、Blinn (1994) *Compositing, Part 1* | [フォントとシェーピング](#/fonts) |
+| [Jylänki (2010) A Thousand Ways to Pack the Bin](https://github.com/juj/RectangleBinPack/blob/master/RectangleBinPack.pdf) | [フォントとシェーピング](#/fonts)（アトラスの詰め方） |
+| [Luu (2017) Terminal latency](https://danluu.com/term-latency/)、[Fatin (2015) Typing with pleasure](https://pavelfatin.com/typing-with-pleasure/) | [GPU 描画と省電力](#/rendering) |
+| DEC *VT330/VT340 Programmer Reference Manual* | [Kitty graphics と Sixel](#/graphics-protocol) |
+| [Fifield (2019) A better zip bomb](https://www.bamsoftware.com/hacks/zipbomb/) | [Kitty graphics と Sixel](#/graphics-protocol) |
+| Moore (2003) *Terminal Emulator Security Issues*、CVE-2003-0063 / 2008-2383 / 2022-45063 | [セキュリティモデル](#/security) |
+| [WCAG 2.x コントラスト比](https://www.w3.org/TR/WCAG21/#contrast-minimum) | [見た目のカスタマイズ](#/customize) |
+| [vttest](https://invisible-island.net/vttest/)、[esctest](https://github.com/ThomasDickey/esctest2) | [制御シーケンス](#/sequences) |
