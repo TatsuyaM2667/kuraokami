@@ -8,10 +8,28 @@ _ko_precmd() {
   printf '\e]7;file://%s%s\a' "$HOSTNAME" "${PWD// /%20}"
   printf '\e]2;%s\a' "${PWD/#$HOME/~}"
   printf '\e]133;A\a'
+  _ko_rank   # j: rank this directory (defined below)
 }
-PROMPT_COMMAND="_ko_precmd${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+_ko_arm() { _ko_armed=1; }
+# The first DEBUG trap after the prompt is the command line the user typed: report it as the title
+# (after PS0's 133;C) so kuraokami can recognize an agent. PROMPT_COMMAND's own commands are skipped:
+# _ko_precmd runs first and disarms, _ko_arm runs last and re-arms.
+_ko_debug() {
+  [[ $BASH_COMMAND == _ko_precmd* ]] && { _ko_armed=; return; }
+  [[ -n $_ko_armed ]] || return
+  _ko_armed= _ko_running=1
+  printf '\e]2;%s\a' "${BASH_COMMAND//[[:cntrl:]]/}"
+}
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+  PROMPT_COMMAND=(_ko_precmd "${PROMPT_COMMAND[@]}" _ko_arm)   # bash 5.1+ array form
+else
+  _ko_pc=$PROMPT_COMMAND
+  while [[ $_ko_pc == *';' || $_ko_pc == *' ' ]]; do _ko_pc=${_ko_pc%?}; done   # a trailing ";" would make ";;" below
+  PROMPT_COMMAND="_ko_precmd${_ko_pc:+;$_ko_pc};_ko_arm"
+  unset _ko_pc
+fi
 PS0='\[\e]133;C\a\]'"${PS0}"
-trap '_ko_running=1' DEBUG
+trap _ko_debug DEBUG
 if [[ ${KURAOKAMI_SHELL_PRESET:-1} == 1 ]]; then
   shopt -s histappend checkwinsize globstar autocd 2>/dev/null
   HISTSIZE=100000; HISTFILESIZE=100000; HISTCONTROL=ignoreboth:erasedups
@@ -34,7 +52,6 @@ _ko_rank() {
     awk -F'\t' '{ s[$2] += $1 } END { for (d in s) printf "%d\t%s\n", s[d], d }' | sort -rn | head -500 > "$_ko_dirs.$$" &&
     mv -f "$_ko_dirs.$$" "$_ko_dirs"
 }
-PROMPT_COMMAND="_ko_rank;$PROMPT_COMMAND"
 j() {
   [[ $# -eq 0 ]] && { sort -rn "$_ko_dirs" 2>/dev/null | head -20; return; }
   local q n d; q=$(printf '%s' "$*" | tr '[:upper:]' '[:lower:]')
