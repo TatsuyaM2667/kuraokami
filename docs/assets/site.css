@@ -164,9 +164,6 @@ td { color: var(--text-2); }
 .callout.note { background: var(--note-bg); } .callout.note .callout-label { color: var(--note); }
 .callout.pitfall { background: var(--pitfall-bg); } .callout.pitfall .callout-label { color: var(--pitfall); }
 .callout.tip { background: var(--tip-bg); } .callout.tip .callout-label { color: var(--tip); }
-.callout.note .callout-label::before { content: "ⓘ"; }
-.callout.pitfall .callout-label::before { content: "⚠"; }
-.callout.tip .callout-label::before { content: "💡"; }
 .callout.learn { background: var(--learn-bg); border: 1px solid color-mix(in srgb, var(--learn) 25%, transparent); }
 .callout.learn .callout-label { color: var(--learn); font-size: 1.05rem; }
 .callout.learn ul { margin: 6px 0 0; }
