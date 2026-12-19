@@ -154,6 +154,7 @@ GC がないと、解放忘れ（リーク）、解放後の使用、二重解�
 | ASCII の連続 | `Ground` → `ascii_run_end` + `put_ascii_run` | 長さ 1、挿入モード、自動改行オフ、DEC 線画文字、改行待ち、全角マスにかかる |
 | 2・3 バイト文字の連続 | `Ground` → `put_utf8_run` | 幅 0 の文字（結合文字など）、直前のマスがクラスタ、全角の片割れ、行末、4 バイト文字、不正な UTF-8 |
 | CSI の引数 | `Csi` 内の短いループ | 数字と `;` 以外のバイト（`:` を含む） |
+| 新しい行の空白埋め | `scroll_up` / `ESC[2K` → `set_pending`、`put_ascii_run` が範囲を延ばす | 保留の端以外への書き込み、SGR 以外の制御シーケンス、`put_char` / `put_utf8_run`、`term_feed` の終わり（`flush_pending`） |
 
 ### 4.3 SIMD による ASCII 判定
 
