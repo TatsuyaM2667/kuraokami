@@ -94,12 +94,21 @@ draw_tabbar :: proc(w: int) {
 		fg := alpha(fgc, 1.0 if active else 0.85 if hover else 0.5)
 		lx := x0 + cw * 0.9
 		if tb.agent_state != .None {
-			// Agent status dot: working / waiting for you / idle / finished
-			dr := uh * 0.2
-			dcx, dcy := lx + dr, ty + uh / 2
-			rounded_rect(&ren.ov, dcx - dr, dcy - dr, dcx + dr, dcy + dr, dr, alpha(agent_color(tb.agent_state), 1))
-			lx += dr * 2 + cw * 0.6
-			room -= dr * 2 + cw * 0.6
+			// Agent icon with its state (working: a dot circles it; waiting / idle / finished: a badge),
+			// and the state in words when the tab has room for it.
+			ir := uh * 0.38
+			ic := [2]f32{lx + ir * 1.4, ty + uh / 2}
+			draw_agent_mark(&ren.ov, tb.agent_kind, tb.agent_initial, ic, ir, 1.0 if active || hover else 0.75)
+			draw_agent_badge(&ren.ov, tb.agent_state, ic, ir)
+			lx += ir * 2.8 + cw * 0.6
+			room -= ir * 2.8 + cw * 0.6
+			label := AGENT_STATE_LABELS[tb.agent_state]
+			lw := ui_text_width(label)
+			if room - lw - cw >= cw * 6 {
+				sx := x0 + tw - lw - cw * (3.2 if show_close && (active || hover) else 1.0)
+				draw_ui_text(&ren.ov, sx, ty, label, alpha(agent_color(tb.agent_state), 0.95))
+				room -= lw + cw
+			}
 		}
 		label := ui_truncate(tab_title(tb), max(cw, room))
 		draw_ui_text(&ren.ov, lx, ty, label, fg)

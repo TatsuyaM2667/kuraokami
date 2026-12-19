@@ -217,10 +217,14 @@ agent_tick :: proc() -> i32 {
 	for tab in app.tabs do tab.agent_state = .None
 	urgency := [Agent_State]int{.None = 0, .Done = 1, .Idle = 2, .Working = 3, .Blocked = 4}
 	active := 0
+	working := false
 	focused_win := sdl.GetKeyboardFocus() == app.window
 	for r in rows {
 		tab := app.tabs[r.tab]
-		if urgency[r.state] > urgency[tab.agent_state] do tab.agent_state = r.state
+		if urgency[r.state] > urgency[tab.agent_state] {
+			tab.agent_state = r.state
+			tab.agent_kind, tab.agent_initial = agent_kind(r.name)
+		}
 		if r.state != .Done do active += 1
 		t := r.node.term
 		prev := t.agent.shown
@@ -233,13 +237,14 @@ agent_tick :: proc() -> i32 {
 		if seen || !cfg.agent_notify || app.now - app.last_notify < 1 do continue
 		loc := r.detail if r.detail != "" else r.folder
 		if r.state == .Blocked {
-			notify(fmt.tprintf("⏸ %s: 入力を待っています", r.name), fmt.tprintf("タブ %d · %s", r.tab + 1, loc))
+			notify(fmt.tprintf("%s: 入力を待っています", r.name), fmt.tprintf("タブ %d · %s", r.tab + 1, loc))
 			app.last_notify = app.now
 		} else if prev == .Working && r.state == .Idle && app.now - t.agent.work_since >= 8 {
-			notify(fmt.tprintf("✓ %s: 応答が終わりました", r.name), fmt.tprintf("タブ %d · %s", r.tab + 1, loc))
+			notify(fmt.tprintf("%s: 応答が終わりました", r.name), fmt.tprintf("タブ %d · %s", r.tab + 1, loc))
 			app.last_notify = app.now
 		}
 	}
+	for r in rows do if r.state == .Working {working = true; break}
 	if len(rows) != app.agent_count {
 		was := agent_sidebar_visible()
 		app.agent_count = len(rows)
@@ -247,6 +252,8 @@ agent_tick :: proc() -> i32 {
 		app.redraw = true
 	}
 	ctl_check_waits(rows)
+	// A working agent animates its tab icon (an orbiting dot): two steps a second, not every frame.
+	if working && tabbar_visible() {app.redraw = true; return 500}
 	return 1000 if active > 0 || len(app.ctl_waits) > 0 else -1
 }
 
@@ -294,12 +301,13 @@ draw_agent_sidebar :: proc(w, h: int) {
 		da := f32(1)
 		if r.state == .Working do da = 0.55 + 0.45 * f32(int(app.now) % 2) // pulses once a second
 		if app.agents_collapsed {
-			// Icon: the agent's initial in a state-colored disc.
+			// Icon: the agent's mark on a faint state-colored disc, with the state badge.
 			cr := uh * 0.62
 			cx, cy := sw / 2 - 1, y + (row_h - 4) / 2
-			rounded_rect(&ren.ov, cx - cr, cy - cr, cx + cr, cy + cr, cr, alpha(dot, 0.28 * da))
-			init := strings.to_upper(r.name[:1], context.temp_allocator)
-			draw_ui_text(&ren.ov, cx - ui_text_width(init) / 2, cy - uh / 2, init, alpha(dot, da))
+			rounded_rect(&ren.ov, cx - cr, cy - cr, cx + cr, cy + cr, cr, alpha(dot, 0.22 * da))
+			kind, initial := agent_kind(r.name)
+			draw_agent_mark(&ren.ov, kind, initial, {cx, cy}, cr * 0.62, 1)
+			draw_agent_badge(&ren.ov, r.state, {cx, cy}, cr * 0.62)
 			if hover {tip = r; tip_y = cy}
 		} else {
 			dr := uh * 0.22

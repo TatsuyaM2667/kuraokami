@@ -33,7 +33,9 @@ Node :: struct {
 
 Tab :: struct {
 	root, focus: ^Node,
-	agent_state: Agent_State, // most urgent agent state in this tab (tab bar dot)
+	agent_state: Agent_State, // most urgent agent state in this tab (tab bar icon)
+	agent_kind:    Agent_Kind, // which agent that is (its icon); copied, so no string outlives the Term
+	agent_initial: rune,
 	zoom:        ^Node, // pane blown up to the whole tab (tmux-style zoom); only while it has the focus
 }
 
@@ -712,19 +714,21 @@ draw_overlay_ui :: proc(w, h: int) {
 	if app.search_on {
 		leaf := current_tab().focus
 		label := fmt.tprintf(
-			" 🔍 %s%s▏ %d ",
+			" 検索: %s%s▏ %d 件 ",
 			utf8.runes_to_string(app.search_text[:], context.temp_allocator),
 			app.preedit,
 			app.search_count,
 		)
-		wpx := f32(fonts.cell_w * (strings.rune_count(label) + 2))
+		cells := 0
+		for c in label do cells += rune_width(c) // cells, not runes: Japanese text is two cells wide
+		wpx := f32(fonts.cell_w * (cells + 2))
 		x := f32(leaf.rect.x + leaf.rect.w) - wpx - 8
 		draw_text(&ren.ov, x, f32(leaf.rect.y + 4), label, cfg.bg, mix(cfg.fg, cfg.cursor, 0.3))
 	}
 	if app.palette_on do palette_draw(w, h)
 	if app.hover_url != "" {
 		label := truncate_cells(
-			fmt.tprintf(" 🔗 %s ", app.hover_url),
+			fmt.tprintf(" リンク: %s ", app.hover_url),
 			max(1, w / fonts.cell_w - 2),
 		)
 		draw_text(&ren.ov, 6, f32(h - fonts.cell_h - 6), label, cfg.fg, mix(cfg.bg, cfg.fg, 0.2))
@@ -1695,7 +1699,7 @@ process_wake :: proc() {
 					if cfg.notify_after > 0 && d.seconds >= cfg.notify_after && unseen {
 						cmd := t.title if t.title != "" else "command"
 						head :=
-							"✓ 完了" if d.status == 0 else fmt.tprintf("✗ 失敗 (終了コード %d)", d.status)
+							"完了" if d.status == 0 else fmt.tprintf("失敗 (終了コード %d)", d.status)
 						notify(head, fmt.tprintf("%s — %.1f 秒", cmd, d.seconds))
 					}
 				}

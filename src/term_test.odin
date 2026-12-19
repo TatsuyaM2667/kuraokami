@@ -655,3 +655,16 @@ test_placeholder_slice :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, dst, [4]f32{7.5, 0, 10, 20})
 	testing.expect_value(tt, uv[0], 0)
 }
+
+@(test)
+test_agent_kind :: proc(tt: ^testing.T) {
+	k, i := agent_kind("claude")
+	testing.expect_value(tt, k, Agent_Kind.Claude)
+	k, i = agent_kind("agy")
+	testing.expect_value(tt, k, Agent_Kind.Antigravity)
+	k, i = agent_kind("aider")
+	testing.expect_value(tt, k, Agent_Kind.Other)
+	testing.expect_value(tt, i, 'A') // unknown agents show their initial
+	k, i = agent_kind("")
+	testing.expect_value(tt, k, Agent_Kind.Other)
+}
