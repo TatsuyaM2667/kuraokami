@@ -9,7 +9,7 @@
 
 | 種類 | 必要なもの | 何に使うか |
 |---|---|---|
-| ビルド | [Odin](https://odin-lang.org/)（dev-2026-08 以降） | kuraokami 本体のコンパイラ |
+| ビルド | [Odin](https://odin-lang.org/)（dev-2026-11 以降） | kuraokami 本体のコンパイラ |
 | ビルド | [Zig](https://ziglang.org/)（無ければ `cc`） | 同梱のテキストシェーパー kb_text_shape（C）をビルドするための C コンパイラ |
 | ビルド | `clang` | Odin がリンクに使う |
 | 実行 | SDL3 | ウィンドウ、キーボード、IME、クリップボード |
@@ -37,7 +37,7 @@ makepkg -si
 ```
 
 > [!NOTE]
-> PKGBUILD は Arch のリポジトリにある `odin` パッケージを使わず、kuraokami の開発に使っている Odin の公式リリース（dev-2026-08）をダウンロードして使います。Odin は標準ライブラリの API がまだ変わることがあるため、バージョンを固定してビルドの再現性を保つためです。
+> PKGBUILD は Arch のリポジトリにある `odin` パッケージを使わず、kuraokami の開発に使っている Odin の公式リリース（dev-2026-11）をダウンロードして使います。Odin は標準ライブラリの API がまだ変わることがあるため、バージョンを固定してビルドの再現性を保つためです。
 
 ## ソースからビルド（Linux / BSD / macOS 共通）
 

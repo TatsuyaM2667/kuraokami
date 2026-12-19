@@ -15,7 +15,7 @@ cd kuraokami
 odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456
 ```
 
-必要なのは Odin（dev-2026-08 以降）と、同梱の kb_text_shape をビルドするための C コンパイラ（Zig の `zig cc`、無ければ `cc`）だけです。**C++・Python・JVM は使いません**（プロジェクトの方針です）。
+必要なのは Odin（dev-2026-11 以降）と、同梱の kb_text_shape をビルドするための C コンパイラ（Zig の `zig cc`、無ければ `cc`）だけです。**C++・Python・JVM は使いません**（プロジェクトの方針です）。
 
 ## ソースの地図
 

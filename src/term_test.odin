@@ -110,6 +110,14 @@ test_kitty_and_sixel :: proc(tt: ^testing.T) {
 	feed(t, "\x1b_Ga=d,d=A\x1b\\")
 	testing.expect_value(tt, len(t.gfx.placements), 0)
 	testing.expect_value(tt, len(t.gfx.images), 0)
+	// zlib-compressed transfer (o=z), and a corrupt stream
+	feed(t, "\x1b_Ga=t,f=24,s=2,v=2,o=z,i=20;eJz7z8DA8B+EOTk5ARgqAxk=\x1b\\")
+	if zi, zok := t.gfx.images[20]; zok do testing.expect_value(tt, zi.pixels[4], u8(0)) // second pixel: green, as RGBA
+	else do testing.expect(tt, false)
+	clear(&t.reply)
+	feed(t, "\x1b_Ga=t,f=24,s=2,v=2,o=z,i=21;AAAAAAAA\x1b\\")
+	testing.expect_value(tt, string(t.reply[:]), "\x1b_Gi=21;EINVAL:zlib\x1b\\")
+	feed(t, "\x1b_Ga=d,d=A\x1b\\")
 	// TUIs (ratatui etc.) draw images on the alternate screen and erase them with ED 2
 	feed(t, "\x1b[?1049h")
 	feed(t, strings.concatenate({"\x1b_Ga=T,f=24,s=2,v=2,i=8;", b64, "\x1b\\"}, context.temp_allocator))

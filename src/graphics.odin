@@ -1,7 +1,6 @@
 package kuraokami
 
-import "core:bytes"
-import "core:compress/zlib"
+import "core:compress/deflate"
 import "core:encoding/base64"
 import "core:fmt"
 import "core:image/png"
@@ -228,10 +227,9 @@ kitty_load :: proc(t: ^Term, k: ^Kitty_Ctrl, b64: []u8) -> (pixels: []u8, w, h: 
 		data = owned
 	}
 	if k.o == 'z' {
-		buf: bytes.Buffer
-		if zlib.inflate(data, &buf) !=
-		   nil {bytes.buffer_destroy(&buf); return nil, 0, 0, "EINVAL:zlib"}
-		inflated := bytes.buffer_to_bytes(&buf)
+		out: [dynamic]u8 // capped by COMPRESS_OUTPUT_ALLOCATE_MAX (256 MiB, set in build.sh)
+		if deflate.inflate_zlib(&out, data) != nil {delete(out); return nil, 0, 0, "EINVAL:zlib"}
+		inflated := out[:]
 		if owned != nil do delete(owned)
 		owned = inflated
 		data = inflated

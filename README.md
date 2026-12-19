@@ -35,7 +35,7 @@ Odin 製 ・ SDL3 + OpenGL 3.3 + FreeType ・ 何もしていないときは CPU
 
 ### ソースから（Linux / BSD）
 
-[Odin](https://odin-lang.org/)（dev-2026-08 以降）と、SDL3・freetype2・fontconfig が必要です。
+[Odin](https://odin-lang.org/)（dev-2026-11 以降）と、SDL3・freetype2・fontconfig が必要です。
 
 ```sh
 git clone https://github.com/TatsuyaM2667/kuraokami.git
