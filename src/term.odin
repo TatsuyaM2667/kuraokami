@@ -1518,6 +1518,10 @@ osc_dispatch :: proc(t: ^Term) {
 		if strings.has_prefix(rest, "A") {
 			abs := t.total_pushed + i64(t.cy)
 			if len(t.prompts) == 0 || t.prompts[len(t.prompts) - 1] != abs do append(&t.prompts, abs)
+			// A prompt means no full-screen program runs: undo what a crashed one left on (clicks would
+			// type escape codes into the shell, the cursor would stay hidden). Modes shells set themselves
+			// after the prompt (bracketed paste, cursor keys, focus, kitty keyboard) are left alone.
+			if !t.use_alt do t.mouse_mode, t.cursor_hidden = 0, false
 			if len(t.prompts) > 4096 do remove_range(&t.prompts, 0, 1024)
 		} else if strings.has_prefix(rest, "C") {
 			agent_on_command_start(t)

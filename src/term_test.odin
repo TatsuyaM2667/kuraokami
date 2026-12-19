@@ -274,6 +274,19 @@ test_shell_integration :: proc(tt: ^testing.T) {
 }
 
 @(test)
+test_prompt_resets_crashed_tui :: proc(tt: ^testing.T) {
+	t := mk(20, 5)
+	defer {term_destroy(t); free(t)}
+	feed(t, "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[?2004h") // a TUI that is killed or forgets to undo its modes
+	feed(t, "\x1b]133;A\x07") // still on the alternate screen (tmux etc.): nothing is reset
+	testing.expect_value(tt, t.mouse_mode, 1000)
+	feed(t, "\x1b[?1049l\x1b]133;A\x07") // it restored the screen but not the modes
+	testing.expect_value(tt, t.mouse_mode, 0)
+	testing.expect_value(tt, t.cursor_hidden, false)
+	testing.expect_value(tt, t.bracketed, true) // the shell's own mode is kept
+}
+
+@(test)
 test_freetype_layout :: proc(tt: ^testing.T) {
 	// Offsets measured from the system FreeType headers (x86_64 LP64).
 	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
