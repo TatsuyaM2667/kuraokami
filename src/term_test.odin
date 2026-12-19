@@ -560,6 +560,11 @@ test_fast_paths_match_bytewise :: proc(tt: ^testing.T) {
 		"YYYYYYYYYYYYYYYYY\r\x1b[2Kab\x1b[1G\x1b[@",       // insert chars: written cells must not be pushed past the edge
 		"ZZZZZZZZZZZZZZZZZ\r\x1b[2K\x1b[31mab\x1b[0mcd\x1b#8",                // SGR keeps the row pending; DECALN fills it
 		"WWWWWWWWWWWWWWWWW\r\x1b[2K\x1b[1mab\x1b[3G\x1b[1Pq\x1b[K",       // a pending row read by DCH, then EL
+		"VVVVVVVVVVVVVVVVV\r\x1b[2Kabcdef\rXY\x1b[1mZ漢字かな\r\n\x1b[2K漢字かな\r日", // CR, then overwrite the start of a pending row
+		"UUUUUUUUUUUUUUUUU\r\x1b[2K012345678901234漢x",                // a wide character fills the pending row to the edge, then wraps
+		"TTTTTTTTTTTTTTTTT\r\x1b[2K\x1b[4C漢字\x1b[2G日",              // a gap before the text, then a write inside the gap
+		"\x1b[38;2;1;2;3;48;5;200mA\x1b[mB\x1b[1;4;7m漢\x1b[0;;1mC\x1b[38:2::9:8:7mD\x1b[?1mE\x1b[>4;1mF", // SGR forms: inline fast path vs state machine
+		"\x1b(0é lqk漢x\x1b(B 字a b\x1b[4h字cd\x1b[4l 漢a\x1b[2b",                               // ASCII inside a CJK run: DEC line drawing, insert mode
 	}
 	for s in cases {
 		a, b := mk(17, 6), mk(17, 6)
@@ -684,11 +689,16 @@ test_pending_blank_recycled_lines :: proc(tt: ^testing.T) {
 	a, b := mk(12, 4), mk(12, 4)
 	defer {term_destroy(a); free(a); term_destroy(b); free(b)}
 	sb := strings.builder_make(context.temp_allocator)
-	for i in 0 ..< 10100 do strings.write_string(&sb, "漢字漢字漢字\n" if i % 3 == 0 else "\x1b[42mxx\x1b[0m\n" if i % 3 == 1 else "abc\n")
+	lines := [?]string {
+		"漢字漢字漢字\n", "\x1b[42mxx\x1b[0m\n", "abc\n", // LF only: the next line starts mid-row
+		"\r\n漢\x1b[31m字a\x1b[0mかな\r\n", "\x1b[44m\x1b[2K\x1b[0m 日本\r\n", "\x1b[5Ca漢\r\n", // CRLF, SGR between, gaps
+		"0123456789漢字\r\n", // a wide character that wraps at the edge
+	}
+	for i in 0 ..< 10100 do strings.write_string(&sb, lines[i % len(lines)])
 	strings.write_string(&sb, "\r\ntail") // LF alone keeps the column, so start the last line at column 0
 	s := strings.to_string(sb)
 	feed(a, s)
-	for off := 0; off < len(s); off += 7 do term_feed(b, transmute([]u8)s[off:min(off + 7, len(s))])
+	for off := 0; off < len(s); off += 1 do term_feed(b, transmute([]u8)s[off:off + 1]) // one byte per call: no deferral survives a call
 	ra, rb := screen(a), screen(b)
 	testing.expect_value(tt, ra.count, rb.count)
 	for i in 0 ..< ra.count {

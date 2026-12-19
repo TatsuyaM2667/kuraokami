@@ -321,6 +321,19 @@ flush_pending_slow :: proc(t: ^Term) {
 	t.pend = 0
 }
 
+// About to write at the cursor: if that is the pending row at or past the written edge, blank only the gap
+// before the cursor and keep the row pending (the caller writes from cx and moves pend_w past what it wrote).
+// Cells from cx on are stale then, so they hold no wide halves to clean up. Otherwise flush.
+pend_reach :: #force_inline proc(t: ^Term) -> bool {
+	if t.pend == t.cy + 1 && t.cx >= t.pend_w {
+		if t.cx > t.pend_w do fill_cells(row(t, t.cy)[t.pend_w:t.cx], t.pend_blank)
+		t.pend_w = t.cx
+		return true
+	}
+	flush_pending(t)
+	return false
+}
+
 set_pending :: proc(t: ^Term, y: int) {
 	flush_pending(t)
 	row_ln(t, y).wrapped = false
@@ -653,11 +666,12 @@ put_ascii :: proc(t: ^Term, b: u8) {
 		t.cx = 0
 		linefeed(t)
 	}
-	flush_pending(t)
 	t.wrap_pending = false
+	fresh := pend_reach(t) // a single character (a space after SGR) keeps the row pending too
 	l := row(t, t.cy)
 	c := &l[t.cx]
-	if c.wide != 0 {put_char(t, rune(b)); return} 	// overwriting part of a wide char: slow path cleans up
+	if fresh do t.pend_w += 1
+	else if c.wide != 0 {put_char(t, rune(b)); return} 	// overwriting part of a wide char: slow path cleans up
 	c^ = t.pen
 	c.ch = rune(b)
 	set_link(c, t.cur_link)
@@ -681,10 +695,9 @@ put_ascii_run :: proc(t: ^Term, s: []u8) {
 		l := row(t, t.cy)
 		n := min(len(s), t.cols - t.cx)
 		span := l[t.cx:t.cx + n]
-		if t.pend == t.cy + 1 && t.pend_w == t.cx {
-			t.pend_w += n // writing the pending edge: what is under it is stale, no wide halves to fix
+		if pend_reach(t) {
+			t.pend_w += n // what is under the span is stale: no wide halves to fix
 		} else {
-			flush_pending(t)
 			for c in span do if c.wide != 0 {put_ascii(t, s[0]); s = s[1:]; continue outer}
 		}
 		c := t.pen
@@ -700,52 +713,73 @@ put_ascii_run :: proc(t: ^Term, s: []u8) {
 // Returns where it stopped: at anything put_char must handle (zero-width and joining characters, a
 // cluster in the previous cell, wide halves to clean up, the row edge, 4-byte or invalid UTF-8).
 put_utf8_run :: proc(t: ^Term, data: []u8, start: int) -> int {
-	flush_pending(t)
-	if t.insert || !t.autowrap || t.wrap_pending do return start
+	if t.insert || !t.autowrap || t.wrap_pending {flush_pending(t); return start}
+	// On the pending row everything from the cursor on is stale: skip the wide-half checks there.
+	if !pend_reach(t) do return utf8_run(t, data, start, t.cols)
+	end := utf8_run(t, data, start, t.cx)
+	t.pend_w = max(t.pend_w, t.cx + 1 if t.wrap_pending else t.cx)
+	return end
+}
+
+// Cells at check_to and after are not checked for wide halves (stale cells of a pending row).
+// The cursor lives in locals: stores to the row could alias t, so t.cx would be reloaded per character.
+// Printable ASCII between the characters (spaces, English words) stays in this loop too.
+@(private = "file")
+utf8_run :: proc(t: ^Term, data: []u8, start, check_to: int) -> int {
 	l := row(t, t.cy)
-	if t.cx > 0 {
-		px := t.cx - 1
+	cx, cols := t.cx, t.cols
+	if cx > 0 {
+		px := cx - 1
 		if l[px].wide == 2 && px > 0 do px -= 1
 		if l[px].ch >= CLUSTER_BASE do return start // may end in ZWJ: the next character could join it
 	}
+	ascii_ok := !t.charset_g0_line // DEC line drawing remaps ASCII: leave that to put_ascii
 	c := t.pen
 	set_link(&c, t.cur_link)
 	i := start
-	for i < len(data) {
+	last := t.last_char
+	wrap := false
+	loop: for i < len(data) {
 		b0 := data[i]
 		r: rune
 		n: int
 		switch {
+		case b0 >= 0x20 && b0 < 0x7f:
+			if !ascii_ok do break loop
+			r, n = rune(b0), 1
 		case b0 >= 0xC2 && b0 <= 0xDF:
-			if i + 1 >= len(data) || data[i + 1] & 0xC0 != 0x80 do return i
+			if i + 1 >= len(data) || data[i + 1] & 0xC0 != 0x80 do break loop
 			r, n = rune(b0 & 0x1F) << 6 | rune(data[i + 1] & 0x3F), 2
 		case b0 >= 0xE0 && b0 <= 0xEF:
-			if i + 2 >= len(data) do return i
+			if i + 2 >= len(data) do break loop
 			b1, b2 := data[i + 1], data[i + 2]
-			if b1 & 0xC0 != 0x80 || b2 & 0xC0 != 0x80 do return i
+			if b1 & 0xC0 != 0x80 || b2 & 0xC0 != 0x80 do break loop
 			r, n = rune(b0 & 0x0F) << 12 | rune(b1 & 0x3F) << 6 | rune(b2 & 0x3F), 3
-			if r < 0x800 || (r >= 0xD800 && r <= 0xDFFF) do return i // overlong / surrogate
+			if r < 0x800 || (r >= 0xD800 && r <= 0xDFFF) do break loop // overlong / surrogate
 		case:
-			return i
+			break loop
 		}
 		w := rune_width(r)
-		if w == 0 || t.cx + w > t.cols || l[t.cx].wide != 0 || (w == 2 && l[t.cx + 1].wide != 0) do return i
+		if w == 0 || cx + w > cols do break loop
+		if cx < check_to && (l[cx].wide != 0 || (w == 2 && l[cx + 1].wide != 0)) do break loop
 		c.ch = r
 		c.wide = 1 if w == 2 else 0
-		l[t.cx] = c
+		l[cx] = c
 		if w == 2 {
 			c.wide, c.ch = 2, 0
-			l[t.cx + 1] = c
+			l[cx + 1] = c
 		}
-		t.last_char = r
+		last = r
 		i += n
-		if t.cx + w >= t.cols {
-			t.cx = t.cols - 1
-			t.wrap_pending = true
-			return i
+		if cx + w >= cols {
+			cx = cols - 1
+			wrap = true
+			break loop
 		}
-		t.cx += w
+		cx += w
 	}
+	t.cx, t.last_char = cx, last
+	if wrap do t.wrap_pending = true
 	return i
 }
 
@@ -819,6 +853,24 @@ put_char :: proc(t: ^Term, ch: rune) {
 
 // ---------- parser ----------
 
+// CSI parameter bytes (digits and ';') from data[j:] into t.params; returns where they stop.
+csi_params :: #force_inline proc(t: ^Term, data: []u8, j: int) -> int {
+	j := j
+	for j < len(data) {
+		c := data[j]
+		if c >= '0' && c <= '9' {
+			if t.nparams == 0 do t.nparams = 1
+			p := &t.params[t.nparams - 1]
+			p^ = min(p^ * 10 + int(c - '0'), 99999)
+		} else if c == ';' {
+			if t.nparams == 0 do t.nparams = 1
+			if t.nparams < len(t.params) {t.params[t.nparams] = 0; t.sub[t.nparams] = false; t.nparams += 1}
+		} else do break
+		j += 1
+	}
+	return j
+}
+
 term_feed :: proc(t: ^Term, data: []u8) {
 	defer flush_pending(t) // readers outside the parser (renderer, search, resize) never see a pending row
 	for i := 0; i < len(data); i += 1 {
@@ -831,9 +883,21 @@ term_feed :: proc(t: ^Term, data: []u8) {
 				i = end - 1
 				continue
 			}
-			// Anything that may read or write cells flushes first. ESC waits: SGR (CSI ... m) only changes the pen,
-			// so colored text keeps extending the pending row; esc_dispatch and csi_dispatch flush the rest.
-			if b != 0x1b do flush_pending(t)
+			// No flush here: C0 controls only move the cursor, and every path below that touches cells flushes
+			// itself (put_char, put_ascii, put_utf8_run via pend_reach, esc_dispatch and csi_dispatch but SGR).
+			// A plain CSI (ESC [ digits ; final, no private marker or intermediate) whole in this chunk: parse and
+			// dispatch it here instead of stepping the state machine through Esc and Csi byte by byte. Colored
+			// text (SGR) and TUI redraws (CUP, EL) are mostly these. Anything else takes the state machine.
+			if b == 0x1b && t.utf8need == 0 && i + 2 < len(data) && data[i + 1] == '[' {
+				begin_seq(t)
+				j := csi_params(t, data, i + 2)
+				if j < len(data) && data[j] >= 0x40 && data[j] <= 0x7e {
+					csi_dispatch(t, data[j])
+					i = j
+					continue
+				}
+				// not plain: control(0x1b) below starts the sequence over and the state machine reads it again
+			}
 			if t.utf8need == 0 && b >= 0xC2 {
 				if end := put_utf8_run(t, data, i); end > i {
 					i = end - 1
@@ -880,20 +944,7 @@ term_feed :: proc(t: ^Term, data: []u8) {
 		case .Csi:
 			// Parameter bytes in a tight loop (SGR-heavy output is mostly digits and semicolons).
 			if b >= '0' && b <= ';' && b != ':' {
-				j := i
-				for j < len(data) {
-					c := data[j]
-					if c >= '0' && c <= '9' {
-						if t.nparams == 0 do t.nparams = 1
-						p := &t.params[t.nparams - 1]
-						p^ = min(p^ * 10 + int(c - '0'), 99999)
-					} else if c == ';' {
-						if t.nparams == 0 do t.nparams = 1
-						if t.nparams < len(t.params) {t.params[t.nparams] = 0; t.sub[t.nparams] = false; t.nparams += 1}
-					} else do break
-					j += 1
-				}
-				i = j - 1
+				i = csi_params(t, data, i) - 1
 				continue
 			}
 			switch b {
