@@ -181,6 +181,10 @@ Term :: struct {
 	// view
 	view_off:                                                                                                   int, // lines scrolled back
 	total_pushed:                                                                                               i64, // lines ever pushed off the top of primary (absolute line base)
+	// Deferred blanking (see flush_pending): row pend-1 of the screen holds real cells only in [0, pend_w);
+	// the rest is stale and becomes pend_blank when flushed. pend == 0: nothing pending. Never set outside term_feed.
+	pend, pend_w: int,
+	pend_blank: Cell,
 	dirty:                                                                                                      bool,
 	// parser
 	state:                                                                                                      Parse_State,
@@ -302,6 +306,27 @@ blank_cell :: #force_inline proc(t: ^Term) -> Cell {
 	return mk_cell(' ', t.pen.fg, t.pen.bg)
 }
 
+// A new line at the bottom (scroll) or one erased with EL 2 at column 0 is usually overwritten from the left
+// right away. Instead of blanking all of it and then writing text over the blanks (two passes over memory
+// that is not in cache: the scrollback ring is larger than L2), it is marked pending: printable ASCII runs
+// written at the pending edge extend [0, pend_w), and everything else first blanks the rest of the row.
+// term_feed flushes before returning, so nothing outside the parser ever sees a pending row.
+flush_pending :: #force_inline proc(t: ^Term) {
+	if t.pend != 0 do flush_pending_slow(t)
+}
+
+flush_pending_slow :: proc(t: ^Term) {
+	l := row(t, t.pend - 1)
+	if t.pend_w < len(l) do fill_cells(l[t.pend_w:], t.pend_blank)
+	t.pend = 0
+}
+
+set_pending :: proc(t: ^Term, y: int) {
+	flush_pending(t)
+	row_ln(t, y).wrapped = false
+	t.pend, t.pend_w, t.pend_blank = y + 1, 0, blank_cell(t)
+}
+
 clear_cells :: proc(t: ^Term, l: []Cell) {
 	fill_cells(l, blank_cell(t))
 }
@@ -325,26 +350,28 @@ rotate_up :: proc(t: ^Term, r: ^Ring, base, a, b: int) {
 scroll_up :: proc(t: ^Term, n: int) {
 	n := min(n, t.bot - t.top + 1)
 	r := screen(t)
+	flush_pending(t)
 	if !t.use_alt && t.top == 0 && t.bot == t.rows - 1 {
-		for _ in 0 ..< n {
+		for k in 0 ..< n {
 			if r.count < len(r.buf) {
 				ln := ring_ln(r, r.count)
 				if len(ln.cells) != t.cols {
 					delete(ln.cells)
 					ln.cells = make([]Cell, t.cols)
 				}
-				clear_cells(t, ln.cells)
+				if k < n - 1 do clear_cells(t, ln.cells)
 				ln.wrapped = false
 				r.count += 1
 			} else {
 				old := &r.buf[r.head]
 				r.head = (r.head + 1) % len(r.buf)
-				clear_cells(t, old.cells)
+				if k < n - 1 do clear_cells(t, old.cells)
 				old.wrapped = false
 			}
 			t.total_pushed += 1
 			if t.view_off > 0 do t.view_off = min(t.view_off + 1, r.count - t.rows)
 		}
+		if n > 0 do set_pending(t, t.rows - 1) // the new bottom line: blanked lazily
 		return
 	}
 	base := r.count - t.rows
@@ -353,6 +380,7 @@ scroll_up :: proc(t: ^Term, n: int) {
 }
 
 scroll_down :: proc(t: ^Term, n: int) {
+	flush_pending(t)
 	n := min(n, t.bot - t.top + 1)
 	r := screen(t)
 	base := r.count - t.rows
@@ -625,6 +653,7 @@ put_ascii :: proc(t: ^Term, b: u8) {
 		t.cx = 0
 		linefeed(t)
 	}
+	flush_pending(t)
 	t.wrap_pending = false
 	l := row(t, t.cy)
 	c := &l[t.cx]
@@ -643,11 +672,21 @@ put_ascii_run :: proc(t: ^Term, s: []u8) {
 	s := s
 	if len(s) == 1 || t.charset_g0_line || t.insert || !t.autowrap {for b in s do put_ascii(t, b); return}
 	outer: for len(s) > 0 {
-		if t.wrap_pending {put_ascii(t, s[0]); s = s[1:]; continue}
+		if t.wrap_pending {
+			// put_ascii's wrap (autowrap is on here), then keep going in this loop: the new line is often pending
+			row_ln(t, t.cy).wrapped = true
+			t.cx, t.wrap_pending = 0, false
+			linefeed(t)
+		}
 		l := row(t, t.cy)
 		n := min(len(s), t.cols - t.cx)
 		span := l[t.cx:t.cx + n]
-		for c in span do if c.wide != 0 {put_ascii(t, s[0]); s = s[1:]; continue outer}
+		if t.pend == t.cy + 1 && t.pend_w == t.cx {
+			t.pend_w += n // writing the pending edge: what is under it is stale, no wide halves to fix
+		} else {
+			flush_pending(t)
+			for c in span do if c.wide != 0 {put_ascii(t, s[0]); s = s[1:]; continue outer}
+		}
 		c := t.pen
 		set_link(&c, t.cur_link)
 		for &dst, i in span {c.ch = rune(s[i]); dst = c}
@@ -661,6 +700,7 @@ put_ascii_run :: proc(t: ^Term, s: []u8) {
 // Returns where it stopped: at anything put_char must handle (zero-width and joining characters, a
 // cluster in the previous cell, wide halves to clean up, the row edge, 4-byte or invalid UTF-8).
 put_utf8_run :: proc(t: ^Term, data: []u8, start: int) -> int {
+	flush_pending(t)
 	if t.insert || !t.autowrap || t.wrap_pending do return start
 	l := row(t, t.cy)
 	if t.cx > 0 {
@@ -723,6 +763,7 @@ ascii_run_end :: proc(data: []u8, i: int) -> int {
 }
 
 put_char :: proc(t: ^Term, ch: rune) {
+	flush_pending(t)
 	ch := ch
 	if t.charset_g0_line && ch >= 0x5f && ch <= 0x7e do ch = DEC_LINE[ch - 0x5f]
 	w := rune_width(ch)
@@ -779,6 +820,7 @@ put_char :: proc(t: ^Term, ch: rune) {
 // ---------- parser ----------
 
 term_feed :: proc(t: ^Term, data: []u8) {
+	defer flush_pending(t) // readers outside the parser (renderer, search, resize) never see a pending row
 	for i := 0; i < len(data); i += 1 {
 		b := data[i]
 		switch t.state {
@@ -789,6 +831,9 @@ term_feed :: proc(t: ^Term, data: []u8) {
 				i = end - 1
 				continue
 			}
+			// Anything that may read or write cells flushes first. ESC waits: SGR (CSI ... m) only changes the pen,
+			// so colored text keeps extending the pending row; esc_dispatch and csi_dispatch flush the rest.
+			if b != 0x1b do flush_pending(t)
 			if t.utf8need == 0 && b >= 0xC2 {
 				if end := put_utf8_run(t, data, i); end > i {
 					i = end - 1
@@ -933,6 +978,7 @@ control :: proc(t: ^Term, b: u8) {
 }
 
 esc_dispatch :: proc(t: ^Term, b: u8) {
+	if b != '[' do flush_pending(t)
 	t.state = .Ground
 	switch b {
 	case '[':
@@ -1077,6 +1123,7 @@ kb_csi :: proc(t: ^Term, b: u8) {
 }
 
 csi_dispatch :: proc(t: ^Term, b: u8) {
+	if b != 'm' do flush_pending(t) // SGR touches no cells
 	p0 := param(t, 0, 1)
 	if b == 'u' && t.priv != 0 {kb_csi(t, b); return}
 	if t.priv == '?' {
@@ -1183,7 +1230,8 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 		case 1:
 			clear_cells(t, l[:t.cx + 1])
 		case 2:
-			clear_row(t, t.cy)
+			if t.cx == 0 do set_pending(t, t.cy) // text usually follows from the left
+			else do clear_row(t, t.cy)
 		}
 	case 'L', 'M':
 		if t.cy >= t.top && t.cy <= t.bot {
@@ -1258,6 +1306,7 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 }
 
 scroll_up_region :: proc(t: ^Term, n: int) {
+	flush_pending(t)
 	// CSI S / DL must not feed scrollback even when the region is the full screen.
 	if !t.use_alt && t.top == 0 && t.bot == t.rows - 1 {
 		r := screen(t)

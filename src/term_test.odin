@@ -552,6 +552,14 @@ test_fast_paths_match_bytewise :: proc(tt: ^testing.T) {
 		"ab漢字cd\x1b[1;3Hé",                        // narrow over the head of a wide character
 		"0123456789012345漢",                         // wide character that does not fit: wraps
 		"字\uFE0F字\u0301字 \u00e9\u0301 \U0001F1EF\U0001F1F5", // VS16, combining marks, flags
+		// deferred blanking: scrolled-in lines and EL 2 at column 0 under a background color (BCE)
+		"\x1b[44mone\ntwo\nthree\nfour\nfive\nsix\nseven\nab\x1b[0m\ncd\n漢字\nef",
+		"a full line of text!!\r\x1b[2Kab\x1b[2;5H\x1b[2Kcd\x1b[3;1H\x1b[41m\x1b[2Kxy\x1b[0mz",
+		"0123456789abcdefghij\n\x1b[2Kshort\x1b[3D!\n\x1b[2K\x1b[1mbold",
+		"XXXXXXXXXXXXXXXXX\r\x1b[2Kabcdef\x1b[1G\x1b[2P", // delete chars on a pending row: stale cells must not slide in
+		"YYYYYYYYYYYYYYYYY\r\x1b[2Kab\x1b[1G\x1b[@",       // insert chars: written cells must not be pushed past the edge
+		"ZZZZZZZZZZZZZZZZZ\r\x1b[2K\x1b[31mab\x1b[0mcd\x1b#8",                // SGR keeps the row pending; DECALN fills it
+		"WWWWWWWWWWWWWWWWW\r\x1b[2K\x1b[1mab\x1b[3G\x1b[1Pq\x1b[K",       // a pending row read by DCH, then EL
 	}
 	for s in cases {
 		a, b := mk(17, 6), mk(17, 6)
@@ -667,4 +675,26 @@ test_agent_kind :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, i, 'A') // unknown agents show their initial
 	k, i = agent_kind("")
 	testing.expect_value(tt, k, Agent_Kind.Other)
+}
+
+@(test)
+test_pending_blank_recycled_lines :: proc(tt: ^testing.T) {
+	// Once scrollback is full, scrolling reuses the oldest line, which still holds wide characters.
+	// A deferred blank must never let those stale cells show through (or be mistaken for wide halves).
+	a, b := mk(12, 4), mk(12, 4)
+	defer {term_destroy(a); free(a); term_destroy(b); free(b)}
+	sb := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 10100 do strings.write_string(&sb, "漢字漢字漢字\n" if i % 3 == 0 else "\x1b[42mxx\x1b[0m\n" if i % 3 == 1 else "abc\n")
+	strings.write_string(&sb, "\r\ntail") // LF alone keeps the column, so start the last line at column 0
+	s := strings.to_string(sb)
+	feed(a, s)
+	for off := 0; off < len(s); off += 7 do term_feed(b, transmute([]u8)s[off:min(off + 7, len(s))])
+	ra, rb := screen(a), screen(b)
+	testing.expect_value(tt, ra.count, rb.count)
+	for i in 0 ..< ra.count {
+		la, lb := ring_line(ra, i), ring_line(rb, i)
+		for x in 0 ..< 12 do if la[x] != lb[x] {testing.expectf(tt, false, "line %d cell %d differs", i, x); return}
+	}
+	testing.expect_value(tt, line_text(a, 3), "tail")
+	testing.expect_value(tt, a.pend, 0) // never left pending after term_feed
 }
