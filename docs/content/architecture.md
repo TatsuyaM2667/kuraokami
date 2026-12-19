@@ -223,6 +223,7 @@ UI:      イベントを受ける → store(pending, false) → … → lock(mu)
 | `watch_linux.odin` / `watch_other.odin` | 設定ファイルの監視 |
 | `png_write.odin` | PNG の書き出し（ロゴのキャッシュ用） |
 | `image_compat.odin` | 画像ライブラリの差を吸収する小さな関数 |
+| `placeholder.odin` | Kitty の Unicode プレースホルダ（`U+10EEEE` のセル）の解読と、セルに描く画像の範囲の計算 |
 | `cell_store.odin` | 行を空白で埋めるループ（AVX2 版と標準版を起動時に選ぶ） |
 | `term_test.odin` | テスト |
 | `bench_test.odin` | パーサのベンチマーク（`-define:BENCH=true` のときだけ動く） |
