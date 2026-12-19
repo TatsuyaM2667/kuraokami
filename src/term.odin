@@ -349,6 +349,7 @@ scroll_up :: proc(t: ^Term, n: int) {
 	}
 	base := r.count - t.rows
 	for _ in 0 ..< n do rotate_up(t, r, base, t.top, t.bot)
+	gfx_shift_rows(t, t.top, t.bot, -n)
 }
 
 scroll_down :: proc(t: ^Term, n: int) {
@@ -362,6 +363,7 @@ scroll_down :: proc(t: ^Term, n: int) {
 		clear_cells(t, last.cells)
 		ring_ln(r, base + t.top).wrapped = false
 	}
+	gfx_shift_rows(t, t.top, t.bot, n)
 }
 
 linefeed :: proc(t: ^Term) {
@@ -1261,6 +1263,7 @@ scroll_up_region :: proc(t: ^Term, n: int) {
 		r := screen(t)
 		base := r.count - t.rows
 		for _ in 0 ..< min(n, t.rows) do rotate_up(t, r, base, 0, t.rows - 1)
+		gfx_shift_rows(t, 0, t.rows - 1, -min(n, t.rows))
 		return
 	}
 	scroll_up(t, n)

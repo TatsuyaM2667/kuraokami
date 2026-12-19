@@ -70,6 +70,22 @@ gfx_clear_placements :: proc(g: ^Graphics) {
 	clear(&g.placements)
 }
 
+// Move the placements that start in rows [top, bot] of the visible screen by delta rows (negative = up),
+// for scrolls that move text without moving the absolute base: the alternate screen, scroll regions,
+// IL/DL, CSI S/T. A placement that leaves the region entirely is dropped, as kitty does.
+gfx_shift_rows :: proc(t: ^Term, top, bot, delta: int) {
+	g := &t.gfx
+	if len(g.placements) == 0 do return
+	lo := screen_top_abs(t) + i64(top)
+	hi := lo + i64(bot - top)
+	for i := len(g.placements) - 1; i >= 0; i -= 1 {
+		p := &g.placements[i]
+		if p.abs_row < lo || p.abs_row > hi do continue
+		p.abs_row += i64(delta)
+		if p.abs_row + i64(p.rows) <= lo || p.abs_row > hi do unordered_remove(&g.placements, i)
+	}
+}
+
 gfx_clear_visible :: proc(g: ^Graphics, first_abs: i64, rows: int) {
 	for i := len(g.placements) - 1; i >= 0; i -= 1 {
 		p := g.placements[i]

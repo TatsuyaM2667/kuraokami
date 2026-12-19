@@ -120,7 +120,24 @@ test_kitty_and_sixel :: proc(tt: ^testing.T) {
 	feed(t, strings.concatenate({"\x1b_Ga=T,f=24,s=2,v=2,i=9;", b64, "\x1b\\"}, context.temp_allocator))
 	feed(t, "\x1b[?1049l\x1b[?1049h")
 	testing.expect_value(tt, len(t.gfx.placements), 0)
+	// images scroll with the text on the alternate screen and leave when scrolled out
+	feed(t, "\x1b[2J\x1b[3;1H")
+	feed(t, strings.concatenate({"\x1b_Ga=T,f=24,s=2,v=2,i=10;", b64, "\x1b\\"}, context.temp_allocator))
+	row0 := t.gfx.placements[0].abs_row
+	feed(t, "\x1b[2S") // scroll up 2
+	testing.expect_value(tt, t.gfx.placements[0].abs_row, row0 - 2)
+	feed(t, "\x1b[1;1H\x1b[2L") // insert 2 lines at the top: back where it was
+	testing.expect_value(tt, t.gfx.placements[0].abs_row, row0)
+	feed(t, "\x1b[50S")
+	testing.expect_value(tt, len(t.gfx.placements), 0)
 	feed(t, "\x1b[?1049l\x1b_Ga=d,d=A\x1b\\")
+	// primary screen, inside a scroll region
+	feed(t, "\x1b[2J\x1b[2;8r\x1b[4;1H")
+	feed(t, strings.concatenate({"\x1b_Ga=T,f=24,s=2,v=2,i=11;", b64, "\x1b\\"}, context.temp_allocator))
+	row0 = t.gfx.placements[0].abs_row
+	feed(t, "\x1b[2;1H\x1b[M") // delete the region's first line: everything below moves up
+	testing.expect_value(tt, t.gfx.placements[0].abs_row, row0 - 1)
+	feed(t, "\x1b[r\x1b_Ga=d,d=A\x1b\\")
 	// sixel: one red column 6px tall, 3 wide
 	feed(t, "\x1bPq#1;2;100;0;0#1!3~\x1b\\")
 	testing.expect_value(tt, len(t.gfx.images), 1)
