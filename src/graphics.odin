@@ -18,6 +18,9 @@ Image :: struct {
 	version: u32, // bumped when pixels change; renderer re-uploads when it differs
 	tex_ver: u32,
 	src:     string, // file it was loaded from (t=f), lets the fetch-logo animator find it
+	virt:    bool, // has a virtual placement (U=1): drawn where Unicode placeholder cells name it
+	vcols:   int, // cells the virtual placement covers (0: from the image size)
+	vrows:   int,
 }
 
 Placement :: struct {
@@ -39,6 +42,7 @@ Kitty_Ctrl :: struct {
 	C:          int,
 	z:          i32,
 	S, O:       int,
+	U:          int,
 }
 
 Graphics :: struct {
@@ -149,6 +153,8 @@ parse_kitty_ctrl :: proc(s: string, k: ^Kitty_Ctrl) {
 			k.S = n
 		case 'O':
 			k.O = n
+		case 'U':
+			k.U = n
 		}
 	}
 }
@@ -283,6 +289,11 @@ MAX_PLACE_CELLS :: 1000
 
 kitty_place :: proc(t: ^Term, k: ^Kitty_Ctrl, img: ^Image) {
 	g := &t.gfx
+	if k.U == 1 {
+		// Virtual placement: nothing at the cursor, the cursor does not move.
+		img.virt, img.vcols, img.vrows = true, clamp(k.c, 0, MAX_PLACE_CELLS), clamp(k.r, 0, MAX_PLACE_CELLS)
+		return
+	}
 	cols, rows := clamp(k.c, 0, MAX_PLACE_CELLS), clamp(k.r, 0, MAX_PLACE_CELLS)
 	cw, ch := max(t.cell_w, 1), max(t.cell_h, 1)
 	if cols == 0 && rows == 0 {
@@ -378,6 +389,12 @@ kitty_execute :: proc(t: ^Term, k: ^Kitty_Ctrl, payload: []u8) {
 			}
 			if hit do unordered_remove(&g.placements, i)
 		}
+		switch d {
+		case 'a', 'A':
+			for _, img in g.images do img.virt = false
+		case 'i', 'I':
+			if img, ok := g.images[k.i]; ok do img.virt = false
+		}
 		if d == 'A' || d == 'I' {
 			ids := make([dynamic]u32, context.temp_allocator)
 			for id in g.images do if d == 'A' || id == k.i do append(&ids, id)
@@ -392,6 +409,7 @@ gfx_evict :: proc(g: ^Graphics) {
 	ids := make([dynamic]u32, context.temp_allocator)
 	outer: for id in g.images {
 		for p in g.placements do if p.img == id do continue outer
+		if g.images[id].virt do continue // placeholder cells may name it at any time
 		append(&ids, id)
 	}
 	for id in ids {

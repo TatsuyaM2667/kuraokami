@@ -574,6 +574,27 @@ draw_images :: proc(t: ^Term, r: Rect, off: int, frac: f32, neg: bool) {
 	}
 }
 
+Ph_Draw :: struct {
+	p:      Placeholder,
+	x, y:   f32,
+}
+
+// Draw the image slices named by placeholder cells (caller holds t.mu). Consecutive cells of one image share a flush.
+draw_placeholders :: proc(t: ^Term, phs: []Ph_Draw) {
+	cw, ch := fonts.cell_w, fonts.cell_h
+	cur: ^Image
+	for d in phs {
+		img, ok := t.gfx.images[d.p.img]
+		if !ok || !img.virt do continue
+		if cur != nil && img != cur do flush(&ren.ov, image_texture(cur))
+		cur = img
+		dst, uv, vis := placeholder_slice(img.w, img.h, img.vcols, img.vrows, d.p.row, d.p.col, cw, ch)
+		if !vis do continue
+		quad(&ren.ov, d.x + dst[0], d.y + dst[1], d.x + dst[2], d.y + dst[3], {255, 255, 255, 255}, 2, uv[0], uv[1], uv[2], uv[3])
+	}
+	if cur != nil do flush(&ren.ov, image_texture(cur))
+}
+
 Draw_Opts :: struct {
 	focused:        bool,
 	sel:            ^Selection,
@@ -703,6 +724,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 	cps := make([dynamic]u32, context.temp_allocator)
 	cmap := make([dynamic]u16, context.temp_allocator)
 	match_bg, cur_bg := s.palette[3], s.palette[1]
+	phs := make([dynamic]Ph_Draw, context.temp_allocator) // Unicode placeholder cells: image slices drawn below
 	cell_alpha := u8(cfg.opacity * 255) if cfg.opacity_cells else 255
 	for line, i in s.lines {
 		if line == nil do continue
@@ -711,10 +733,20 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 		hl := s.hl[i]
 		py := f32(r.y) + (f32(y) + frac) * f32(ch)
 		n := min(s.cols, len(line))
+		ph_prev: Placeholder
 		for x in 0 ..< n {
 			cell := line[x]
 			paint[x] = {}
 			if cell.wide == 2 do continue
+			if cell.ch == PLACEHOLDER || cell.ch >= CLUSTER_BASE {
+				buf: [4]u8
+				if p := placeholder_decode(snap_text(&s, cell.ch, &buf), cell.fg, ph_prev); p.ok {
+					append(&phs, Ph_Draw{p, f32(r.x + x * cw), py})
+					ph_prev = p
+					continue
+				}
+			}
+			ph_prev = {}
 			fg := snap_resolve(&s, cell.fg)
 			bg := snap_resolve(&s, cell.bg)
 			attr := attrs(cell)
@@ -853,11 +885,12 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 		draw_text(&ren.ov, px, py, o.preedit, s.fg, mix(s.bg, s.fg, 0.15), true)
 	}
 	flush(&ren.bg, fonts.atlas)
-	if len(t.gfx.placements) > 0 { 	// racy peek is fine: only skips taking the lock
+	if len(t.gfx.placements) > 0 || len(phs) > 0 { 	// racy peek is fine: only skips taking the lock
 		sync.mutex_lock(&t.mu)
 		draw_images(t, r, off, frac, true)
 		flush(&ren.fg, fonts.atlas)
 		draw_images(t, r, off, frac, false)
+		draw_placeholders(t, phs[:])
 		sync.mutex_unlock(&t.mu)
 	} else do flush(&ren.fg, fonts.atlas)
 	flush(&ren.ov, fonts.atlas)

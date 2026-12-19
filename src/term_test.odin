@@ -584,3 +584,66 @@ test_cell_packing :: proc(tt: ^testing.T) {
 	testing.expect(tt, attrs(b) == {.Strike})
 	testing.expect(tt, attrs(cc) == {} && cc.fg == DEF_FG && cc.bg == DEF_BG)
 }
+
+@(test)
+test_unicode_placeholders :: proc(tt: ^testing.T) {
+	t := mk(20, 6)
+	defer {term_destroy(t); free(t)}
+	px := [16]u8{255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 9, 9, 9, 255}
+	b64, _ := base64.encode(px[:], allocator = context.temp_allocator)
+	// what ratatui-image sends: transmit with a virtual placement, then placeholder cells
+	feed(t, "\x1b[3;5H")
+	feed(t, strings.concatenate({"\x1b_Gq=2,i=0x123456,a=T,U=1,f=32,t=d,s=2,v=2,m=0;", b64, "\x1b\\"}, context.temp_allocator))
+	testing.expect_value(tt, len(t.gfx.placements), 0) // nothing drawn at the cursor
+	testing.expect_value(tt, t.cx, 4) // and the cursor did not move
+	img, ok := t.gfx.images[0x123456]
+	testing.expect(tt, ok && img.virt)
+	// row 1 with explicit row/col, then inherited cells; row 2 with only the row diacritic
+	feed(t, "\x1b[38;2;18;52;86m\U0010EEEE\u0305\u0305\U0010EEEE\U0010EEEE\x1b[m")
+	feed(t, "\x1b[4;5H\x1b[38;2;18;52;86m\U0010EEEE\u030D\U0010EEEE\x1b[m")
+	line := row(t, 2)
+	testing.expect_value(tt, line[4].wide, u8(0)) // one cell each
+	prev: Placeholder
+	want := [3][2]int{{0, 0}, {0, 1}, {0, 2}}
+	for x in 4 ..< 7 {
+		buf: [4]u8
+		p := placeholder_decode(cell_text(t, line[x].ch, &buf), line[x].fg, prev)
+		testing.expect(tt, p.ok)
+		testing.expect_value(tt, p.img, u32(0x123456))
+		testing.expect_value(tt, [2]int{p.row, p.col}, want[x - 4])
+		prev = p
+	}
+	line = row(t, 3)
+	prev = {}
+	for x in 4 ..< 6 {
+		buf: [4]u8
+		p := placeholder_decode(cell_text(t, line[x].ch, &buf), line[x].fg, prev)
+		testing.expect_value(tt, [2]int{p.row, p.col}, [2]int{1, x - 4})
+		prev = p
+	}
+	// 256-color id and the third diacritic (most significant byte)
+	p := placeholder_decode("\U0010EEEE\u0305\u0305\u030E", PAL | 7, {})
+	testing.expect_value(tt, p.img, u32(2 << 24 | 7))
+	testing.expect(tt, !placeholder_decode("x", PAL | 7, {}).ok)
+	testing.expect(tt, !placeholder_decode("\U0010EEEE", DEF, {}).ok)
+	// the image is kept under memory pressure and released by a=d
+	feed(t, "\x1b_Ga=d,d=a\x1b\\")
+	testing.expect(tt, !img.virt)
+}
+
+@(test)
+test_placeholder_slice :: proc(tt: ^testing.T) {
+	// 25x20 image, 10x20 cells, own size: cell (0,1) shows x 10..20, cell (0,2) only x 20..25
+	dst, uv, ok := placeholder_slice(25, 20, 0, 0, 0, 1, 10, 20)
+	testing.expect(tt, ok)
+	testing.expect_value(tt, dst, [4]f32{0, 0, 10, 20})
+	testing.expect_value(tt, uv, [4]f32{0.4, 0, 0.8, 1})
+	dst, uv, ok = placeholder_slice(25, 20, 0, 0, 0, 2, 10, 20)
+	testing.expect_value(tt, dst, [4]f32{0, 0, 5, 20})
+	_, _, ok = placeholder_slice(25, 20, 0, 0, 0, 3, 10, 20)
+	testing.expect(tt, !ok) // past the image
+	// fit into 4x1 cells (40x20 box): scaled to 25x20, centered with 7.5 px on each side
+	dst, uv, ok = placeholder_slice(25, 20, 4, 1, 0, 0, 10, 20)
+	testing.expect_value(tt, dst, [4]f32{7.5, 0, 10, 20})
+	testing.expect_value(tt, uv[0], 0)
+}
