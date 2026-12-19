@@ -1006,6 +1006,7 @@ set_alt :: proc(t: ^Term, on: bool, clear_it: bool) {
 	t.use_alt = on
 	t.view_off = 0
 	if on && clear_it {
+		gfx_clear_visible(&t.gfx, screen_top_abs(t), t.rows) // images, like the text, belong to the previous program
 		for y in 0 ..< t.rows {
 			for &c in row(t, y) do c = BLANK
 			row_ln(t, y).wrapped = false
@@ -1162,7 +1163,7 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 			for y in 0 ..< t.rows do clear_row(t, y)
 			// History must not soft-wrap into the cleared screen (reflow would join them).
 			if r := screen(t); r.count > t.rows do ring_ln(r, r.count - t.rows - 1).wrapped = false
-			gfx_clear_visible(&t.gfx, t.total_pushed, t.rows)
+			gfx_clear_visible(&t.gfx, screen_top_abs(t), t.rows)
 		case 3:
 			if !t.use_alt {
 				r := &t.primary
@@ -1600,6 +1601,11 @@ abs_line :: proc(t: ^Term, abs: i64) -> ([]Cell, bool) {
 	ln := abs_ln(t, abs)
 	if ln == nil do return nil, false
 	return ln.cells, true
+}
+
+// Absolute row of the top of the visible screen (the alternate screen has its own base, see cursor_abs).
+screen_top_abs :: proc(t: ^Term) -> i64 {
+	return t.total_pushed if !t.use_alt else -(1 << 40)
 }
 
 first_abs :: proc(t: ^Term) -> i64 {

@@ -110,6 +110,17 @@ test_kitty_and_sixel :: proc(tt: ^testing.T) {
 	feed(t, "\x1b_Ga=d,d=A\x1b\\")
 	testing.expect_value(tt, len(t.gfx.placements), 0)
 	testing.expect_value(tt, len(t.gfx.images), 0)
+	// TUIs (ratatui etc.) draw images on the alternate screen and erase them with ED 2
+	feed(t, "\x1b[?1049h")
+	feed(t, strings.concatenate({"\x1b_Ga=T,f=24,s=2,v=2,i=8;", b64, "\x1b\\"}, context.temp_allocator))
+	testing.expect_value(tt, len(t.gfx.placements), 1)
+	feed(t, "\x1b[2J")
+	testing.expect_value(tt, len(t.gfx.placements), 0)
+	// an image left on the alternate screen must not come back when the next program enters it
+	feed(t, strings.concatenate({"\x1b_Ga=T,f=24,s=2,v=2,i=9;", b64, "\x1b\\"}, context.temp_allocator))
+	feed(t, "\x1b[?1049l\x1b[?1049h")
+	testing.expect_value(tt, len(t.gfx.placements), 0)
+	feed(t, "\x1b[?1049l\x1b_Ga=d,d=A\x1b\\")
 	// sixel: one red column 6px tall, 3 wide
 	feed(t, "\x1bPq#1;2;100;0;0#1!3~\x1b\\")
 	testing.expect_value(tt, len(t.gfx.images), 1)
