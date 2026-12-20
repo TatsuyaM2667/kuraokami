@@ -109,7 +109,7 @@ build.bat
 
 1. **kb_text_shape のビルド**: `third_party/kbts/src/kb_text_shape.c` を `zig cc`（無ければ `cc`）で `lib/kb_text_shape.a` にコンパイルする。Odin のインストール先には一切書き込まない。
 2. **ライブラリの場所を探す**: `pkg-config` と、BSD や Homebrew でよく使われる `/usr/local/lib` などを調べる。`libSDL3.so` の開発用シンボリックリンクが無い環境では `lib/` に作る。
-3. **Odin でビルド**: `odin build src -o:speed -no-bounds-check -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456`
+3. **Odin でビルド**: `odin build src -o:speed -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456`
 
 最後の `-define` は、圧縮画像を展開するときの上限を 256 MB にしています。悪意のある「解凍爆弾」で メモリを使い果たさないための安全装置です（[セキュリティモデル](#/security) 参照）。
 
@@ -128,7 +128,7 @@ C ライブラリは、`kb_text_shape.h` が `.a` より新しいときだけ作
 | | `./build.sh`（release） | `./build.sh debug` |
 |---|---|---|
 | 最適化 | `-o:speed` | `-o:none` |
-| 境界チェック | なし（`-no-bounds-check`） | あり（範囲外アクセスで止まる） |
+| 境界チェック | あり（確かめた一部のループだけ外す。[メモリ安全性](#/security)） | あり（範囲外アクセスで止まる） |
 | デバッグ情報 | なし | あり（gdb、perf で関数名と行番号が出る） |
 | 用途 | 普段使い | バグ調査、プロファイル |
 

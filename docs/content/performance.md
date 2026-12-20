@@ -72,7 +72,7 @@ UI スレッド ◀────────────────────�
 
 ```sh
 odin test src -define:BENCH=true -define:ODIN_TEST_NAMES=kuraokami.bench_parser \
-  -define:ODIN_TEST_TRACK_MEMORY=false -o:speed -no-bounds-check \
+  -define:ODIN_TEST_TRACK_MEMORY=false -o:speed \
   -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456
 ```
 
