@@ -1,5 +1,8 @@
 package kuraokami
 
+import "core:fmt"
+import "core:c"
+import "core:sync"
 import "core:testing"
 import "core:strings"
 import "core:encoding/base64"
@@ -18,9 +21,12 @@ line_text :: proc(t: ^Term, y: int) -> string {
 	return strings.trim_right(strings.to_string(b), " ")
 }
 
+mk_once: sync.Once
+
 mk :: proc(cols, rows: int) -> ^Term {
-	// Only the fields the core reads; config_defaults() would race with test_keybinds over cfg.binds.
-	cfg.palette, cfg.scrollback, cfg.fg, cfg.bg = DEFAULT_PALETTE, 10000, 0xc5c8c6, 0x1d1f21
+	// Only the fields the core reads, and only once: tests run in parallel, and writing cfg on every call
+	// (the fuzzers make thousands of terminals) would race with test_keybinds, which loads a palette.
+	sync.once_do(&mk_once, proc() {cfg.palette, cfg.scrollback, cfg.fg, cfg.bg = DEFAULT_PALETTE, 10000, 0xc5c8c6, 0x1d1f21})
 	t := new(Term)
 	t.cell_w, t.cell_h = 10, 20
 	term_init(t, cols, rows)
@@ -707,4 +713,32 @@ test_pending_blank_recycled_lines :: proc(tt: ^testing.T) {
 	}
 	testing.expect_value(tt, line_text(a, 3), "tail")
 	testing.expect_value(tt, a.pend, 0) // never left pending after term_feed
+}
+
+@(test)
+test_spawn_detached_leaves_no_zombie :: proc(tt: ^testing.T) {
+	when ODIN_OS == .Linux || ODIN_OS == .FreeBSD || ODIN_OS == .OpenBSD || ODIN_OS == .NetBSD || ODIN_OS == .Darwin {
+		spawn_detached({"true"})
+		// The middle child was reaped inside spawn_detached and the helper belongs to init: nothing left here.
+		st: c.int
+		testing.expect_value(tt, waitpid(-1, &st, 1 /* WNOHANG */), c.int(-1))
+		testing.expect_value(tt, notify_markup_escape("<b>a & b</b>"), "&lt;b&gt;a &amp; b&lt;/b&gt;")
+	}
+}
+
+@(test)
+test_image_file_symlink_to_system_path :: proc(tt: ^testing.T) {
+	when ODIN_OS == .Linux {
+		// A symlink in /tmp passes the path rules as written; the resolved target must be refused.
+		link := fmt.tprintf("/tmp/kuraokami-test-%d-link", os.get_pid())
+		os.remove(link)
+		testing.expect(tt, os.symlink("/proc/self/environ", link) == nil)
+		defer os.remove(link)
+		testing.expect_value(tt, kitty_file_allowed(link, false), "")
+		_, e := read_image_file(link)
+		testing.expect_value(tt, e, "EPERM:system path")
+		// Not a regular file.
+		_, e2 := read_image_file("/dev/shm")
+		testing.expect(tt, e2 != "")
+	}
 }

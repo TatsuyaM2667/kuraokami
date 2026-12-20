@@ -344,6 +344,18 @@ clear_cells :: proc(t: ^Term, l: []Cell) {
 	fill_cells(l, blank_cell(t))
 }
 
+// After cells were shifted or erased in the middle of a row, a wide character may have lost one half
+// (ICH pushing a tail off the edge, DCH or ECH starting on a tail). Blank any orphaned half, so the
+// renderer, selection and reflow never meet a head without its tail or a tail without its head.
+fix_wide :: proc(t: ^Term, l: []Cell) {
+	for x in 0 ..< len(l) {
+		switch l[x].wide {
+		case 1: if x + 1 >= len(l) || l[x + 1].wide != 2 do l[x] = blank_cell(t)
+		case 2: if x == 0 || l[x - 1].wide != 1 do l[x] = blank_cell(t)
+		}
+	}
+}
+
 clear_row :: proc(t: ^Term, y: int) {
 	ln := row_ln(t, y)
 	clear_cells(t, ln.cells)
@@ -702,7 +714,7 @@ put_ascii_run :: proc(t: ^Term, s: []u8) {
 		}
 		c := t.pen
 		set_link(&c, t.cur_link)
-		for &dst, i in span {c.ch = rune(s[i]); dst = c}
+		#no_bounds_check for &dst, i in span {c.ch = rune(s[i]); dst = c} // i < n <= len(s)
 		t.last_char = rune(s[n - 1])
 		if t.cx + n >= t.cols {t.cx = t.cols - 1; t.wrap_pending = true} else do t.cx += n
 		s = s[n:]
@@ -725,9 +737,12 @@ put_utf8_run :: proc(t: ^Term, data: []u8, start: int) -> int {
 // The cursor lives in locals: stores to the row could alias t, so t.cx would be reloaded per character.
 // Printable ASCII between the characters (spaces, English words) stays in this loop too.
 @(private = "file")
-utf8_run :: proc(t: ^Term, data: []u8, start, check_to: int) -> int {
+// No bounds checks inside: every data index is tested against len(data) and every cell index against
+// cols (= len(l), checked on entry) before use. The fuzzer runs this with checks on.
+utf8_run :: proc(t: ^Term, data: []u8, start, check_to: int) -> int #no_bounds_check {
 	l := row(t, t.cy)
 	cx, cols := t.cx, t.cols
+	if len(l) != cols || cx < 0 || cx >= cols || start < 0 do return start
 	if cx > 0 {
 		px := cx - 1
 		if l[px].wide == 2 && px > 0 do px -= 1
@@ -784,7 +799,8 @@ utf8_run :: proc(t: ^Term, data: []u8, start, check_to: int) -> int {
 }
 
 // First index from i whose byte is not printable ASCII (0x20..0x7e), 16 bytes per step (SSE2 / NEON).
-ascii_run_end :: proc(data: []u8, i: int) -> int {
+ascii_run_end :: proc(data: []u8, i: int) -> int #no_bounds_check { // loads only where i + 16 <= len(data)
+	if i < 0 do return i
 	i := i
 	for i + 16 <= len(data) {
 		v := intrinsics.unaligned_load((^simd.u8x16)(&data[i]))
@@ -810,6 +826,7 @@ put_char :: proc(t: ^Term, ch: rune) {
 		}
 	}
 	if w == 0 do return
+	if w == 2 && t.cols < 2 do return // a one-column screen has no room for a wide character, even after wrapping
 	if t.wrap_pending && t.autowrap {
 		row_ln(t, t.cy).wrapped = true
 		t.cx = 0
@@ -820,7 +837,9 @@ put_char :: proc(t: ^Term, ch: rune) {
 		if t.autowrap {
 			sp := blank_cell(t)
 			sp.wide = 3
-			row(t, t.cy)[t.cx] = sp
+			el := row(t, t.cy)
+			if el[t.cx].wide == 2 && t.cx > 0 do el[t.cx - 1] = blank_cell(t) // the spacer lands on a tail
+			el[t.cx] = sp
 			row_ln(t, t.cy).wrapped = true
 			t.cx = 0
 			linefeed(t)
@@ -828,11 +847,12 @@ put_char :: proc(t: ^Term, ch: rune) {
 	}
 	l := row(t, t.cy)
 	if t.insert {
-		copy(l[t.cx + w:], l[t.cx:len(l) - w])
+		copy(l[t.cx + w:], l[t.cx:len(l) - w]) // l[cx] is now a stale copy: fix_wide below repairs the seams
+	} else {
+		// Overwriting half of a wide char clears the other half.
+		if l[t.cx].wide == 2 && t.cx > 0 do l[t.cx - 1] = blank_cell(t)
+		if l[t.cx].wide == 1 && t.cx + 1 < t.cols do l[t.cx + 1] = blank_cell(t)
 	}
-	// Overwriting half of a wide char clears the other half.
-	if l[t.cx].wide == 2 && t.cx > 0 do l[t.cx - 1] = blank_cell(t)
-	if l[t.cx].wide == 1 && t.cx + 1 < t.cols do l[t.cx + 1] = blank_cell(t)
 	c := t.pen
 	c.ch = ch
 	set_link(&c, t.cur_link)
@@ -844,6 +864,7 @@ put_char :: proc(t: ^Term, ch: rune) {
 		c.ch = 0
 		l[t.cx + 1] = c
 	}
+	if t.insert do fix_wide(t, l) // the cell split at the cursor, or a tail pushed off the right edge
 	t.last_char = ch
 	if t.cx + w >= t.cols {
 		t.cx = t.cols - 1
@@ -854,7 +875,8 @@ put_char :: proc(t: ^Term, ch: rune) {
 // ---------- parser ----------
 
 // CSI parameter bytes (digits and ';') from data[j:] into t.params; returns where they stop.
-csi_params :: #force_inline proc(t: ^Term, data: []u8, j: int) -> int {
+csi_params :: #force_inline proc(t: ^Term, data: []u8, j: int) -> int #no_bounds_check { // j < len(data); 1 <= nparams <= len(params)
+	if j < 0 do return j
 	j := j
 	for j < len(data) {
 		c := data[j]
@@ -1229,6 +1251,7 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 		n := min(p0, t.cols - t.cx)
 		copy(l[t.cx + n:], l[t.cx:t.cols - n])
 		clear_cells(t, l[t.cx:t.cx + n])
+		fix_wide(t, l)
 	case 'A':
 		move_to(t, t.cx, t.cy - p0 - (t.top if t.origin else 0))
 	case 'B', 'e':
@@ -1254,11 +1277,13 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 		switch param(t, 0, 0) {
 		case 0:
 			clear_cells(t, row(t, t.cy)[t.cx:])
+			fix_wide(t, row(t, t.cy))
 			row_ln(t, t.cy).wrapped = false
 			for y in t.cy + 1 ..< t.rows do clear_row(t, y)
 		case 1:
 			for y in 0 ..< t.cy do clear_row(t, y)
 			clear_cells(t, row(t, t.cy)[:t.cx + 1])
+			fix_wide(t, row(t, t.cy))
 		case 2:
 			for y in 0 ..< t.rows do clear_row(t, y)
 			// History must not soft-wrap into the cleared screen (reflow would join them).
@@ -1278,8 +1303,10 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 		switch param(t, 0, 0) {
 		case 0:
 			clear_cells(t, l[t.cx:]); row_ln(t, t.cy).wrapped = false
+			fix_wide(t, l)
 		case 1:
 			clear_cells(t, l[:t.cx + 1])
+			fix_wide(t, l)
 		case 2:
 			if t.cx == 0 do set_pending(t, t.cy) // text usually follows from the left
 			else do clear_row(t, t.cy)
@@ -1298,6 +1325,7 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 		n := min(p0, t.cols - t.cx)
 		copy(l[t.cx:], l[t.cx + n:])
 		clear_cells(t, l[t.cols - n:])
+		fix_wide(t, l)
 	case 'S':
 		scroll_up_region(t, p0)
 	case 'T':
@@ -1305,6 +1333,7 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 	case 'X':
 		l := row(t, t.cy)
 		clear_cells(t, l[t.cx:min(t.cx + p0, t.cols)])
+		fix_wide(t, l)
 	case 'Z':
 		for _ in 0 ..< p0 {
 			if t.cx > 0 do t.cx -= 1

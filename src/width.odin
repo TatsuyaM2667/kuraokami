@@ -57,7 +57,7 @@ bmp_width_init :: proc "contextless" () {
 }
 
 rune_width :: #force_inline proc(r: rune) -> int {
-	if r < 0x10000 do return int(BMP_WIDTH[r >> 2] >> (u32(r & 3) * 2) & 3)
+	if r >= 0 && r < 0x10000 do #no_bounds_check return int(BMP_WIDTH[r >> 2] >> (u32(r & 3) * 2) & 3) // r >> 2 < 16384
 	if in_table(ZERO[:], r) do return 0
 	if in_table(WIDE[:], r) do return 2
 	return 1

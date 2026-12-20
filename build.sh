@@ -47,7 +47,9 @@ if [ ! -e lib/libSDL3.so ] && [ "$(uname)" != Darwin ]; then
 	[ -n "$so" ] && ln -sf "$so" lib/libSDL3.so
 fi
 
-if [ "$MODE" = debug ]; then OPT="-debug -o:none"; else OPT="-o:speed -no-bounds-check"; fi
+# Release keeps bounds checks: every byte the parser sees may come from an attacker, so an indexing bug
+# must stop the program instead of writing past an array. Only audited hot loops opt out (#no_bounds_check).
+if [ "$MODE" = debug ]; then OPT="-debug -o:none"; else OPT="-o:speed"; fi
 # Cap zlib/PNG output so a compressed image from the PTY cannot inflate into gigabytes.
 odin build src -out:kuraokami $OPT -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456 \
 	-extra-linker-flags:"-L$(pwd)/lib $LDIRS"

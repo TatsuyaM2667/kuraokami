@@ -8,7 +8,6 @@ import "base:intrinsics"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/linux"
 import "core:sys/posix"
 import "core:testing"
 
@@ -41,40 +40,21 @@ bench_payload :: proc(kind: int) -> []u8 {
 	return b.buf[:]
 }
 
-// CPU time of this thread: time spent descheduled on a busy machine does not count, so A/B comparisons
-// stay usable while other programs run. Cache contention from other cores still shows.
-cpu_seconds :: proc() -> f64 {
-	ts: posix.timespec
-	posix.clock_gettime(.THREAD_CPUTIME_ID, &ts)
-	return f64(ts.tv_sec) + f64(ts.tv_nsec) * 1e-9
-}
 
 // Hardware counters of this thread, user space only (perf_event_paranoid 2 allows that without root).
 // Cycles and instructions do not move with the clock speed the way time does on a laptop in a power
 // saving profile, so they decide A/B comparisons; MB/s is kept for comparing with other terminals.
 Counters :: struct {cycles, instrs, br_miss: u64}
 
-counter_open :: proc(id: linux.Perf_Hardware_Id) -> linux.Fd {
-	attr := linux.Perf_Event_Attr{type = .HARDWARE, size = size_of(linux.Perf_Event_Attr)}
-	attr.config.hw = id
-	attr.flags = {.Exclude_Kernel, .Exclude_HV}
-	fd, err := linux.perf_event_open(&attr, 0, -1, -1)
-	return fd if err == .NONE else -1
-}
-
-counter_read :: proc(fd: linux.Fd) -> u64 {
-	if fd < 0 do return 0
-	v: u64
-	linux.read(fd, ([^]u8)(&v)[:8])
-	return v
-}
+// counter_open / counter_read / counter_close: bench_counters_linux_test.odin (perf_event_open) and
+// bench_counters_other_test.odin (no counters: time only).
 
 @(test)
 bench_parser :: proc(tt: ^testing.T) {
 	when !BENCH do return
 	names := [6]string{"01 plain ASCII", "02 SGR + 日本語", "03 full-screen redraw", "04 SGR dense + 2026", "05 plain ASCII, CRLF", "06 SGR + 日本語, CRLF"}
-	fds := [3]linux.Fd{counter_open(.CPU_CYCLES), counter_open(.INSTRUCTIONS), counter_open(.BRANCH_MISSES)}
-	defer for fd in fds do if fd >= 0 do linux.close(fd)
+	fds := [3]Counter_Fd{counter_open(CYCLES), counter_open(INSTRS), counter_open(BR_MISS)}
+	defer for fd in fds do counter_close(fd)
 	for kind in 0 ..< 6 {
 		data := bench_payload(kind)
 		defer delete(data)

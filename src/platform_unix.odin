@@ -37,6 +37,7 @@ foreign libc_ {
 	unlink :: proc(path: cstring) -> c.int ---
 	readlink :: proc(path: cstring, buf: [^]u8, n: c.size_t) -> c.ssize_t ---
 	fork :: proc() -> c.int ---
+	waitpid :: proc(pid: c.int, status: ^c.int, options: c.int) -> c.int ---
 }
 
 Winsize :: struct {
@@ -132,39 +133,45 @@ pty_cwd :: proc(t: ^Term) -> string {
 	return ""
 }
 
-// Fire-and-forget helper process (notify-send, xdg-open).
+// Fire-and-forget helper process (notify-send, osascript). Arguments go to execvp as argv, never through a
+// shell. Double fork: the middle child exits at once and is reaped here, the helper is adopted by init,
+// so finished helpers do not stay around as zombies for the life of the terminal.
 spawn_detached :: proc(args: []string) {
 	argv: [16]cstring
 	for a, i in args[:min(len(args), 15)] do argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
-	if fork() == 0 {
-		execvp(argv[0], &argv[0])
-		_exit(127)
+	pid := fork()
+	if pid == 0 {
+		if fork() == 0 do execvp(argv[0], &argv[0])
+		_exit(0)
+	}
+	if pid > 0 {
+		st: c.int
+		for waitpid(pid, &st, 0) < 0 && posix.errno() == .EINTR {}
 	}
 }
 
+// Notification text can come from any program's output (OSC 9 / 777), so it is data, never code: on macOS
+// it is passed as an argument of the AppleScript, not pasted into its source; notify-send gets the body
+// with its markup characters escaped.
 notify :: proc(title, body: string) {
 	when ODIN_OS == .Darwin {
-		esc :: proc(s: string) -> string {r, _ := strings.replace_all(
-				s,
-				"\"",
-				"\\\"",
-				context.temp_allocator,
-			)
-			return r}
-		spawn_detached(
-			{
-				"osascript",
-				"-e",
-				fmt.tprintf(
-					"display notification \"%s\" with title \"%s\"",
-					esc(body),
-					esc(title),
-				),
-			},
-		)
+		spawn_detached({"osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, body})
 	} else {
-		spawn_detached({"notify-send", "--", title, body})
+		spawn_detached({"notify-send", "--", title, notify_markup_escape(body)})
 	}
+}
+
+notify_markup_escape :: proc(s: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for r in s {
+		switch r {
+		case '&': strings.write_string(&b, "&amp;")
+		case '<': strings.write_string(&b, "&lt;")
+		case '>': strings.write_string(&b, "&gt;")
+		case: strings.write_rune(&b, r)
+		}
+	}
+	return strings.to_string(b)
 }
 
 shm_read :: proc(name: string, size: int) -> ([]u8, bool) {
@@ -186,6 +193,34 @@ shm_read :: proc(name: string, size: int) -> ([]u8, bool) {
 	copy(out, ([^]u8)(ptr)[:size])
 	posix.munmap(ptr, uint(size))
 	return out, true
+}
+
+// Reads an image file named by a kitty graphics command (t=f / t=t), which any program's output can send.
+// The system-path rule is applied to the path with symlinks resolved, and the checks after that are made
+// on the opened descriptor, so a symlink in /tmp to /proc/self/environ, or a file swapped between the
+// check and the read, cannot get past them. O_NONBLOCK keeps a FIFO from blocking the reader thread.
+read_image_file :: proc(path: string) -> ([]u8, string) {
+	real := posix.realpath(strings.clone_to_cstring(path, context.temp_allocator))
+	if real == nil do return nil, "ENOENT:cannot read file"
+	resolved := strings.clone(string(real), context.temp_allocator)
+	libc.free(rawptr(real))
+	if e := system_path(resolved); e != "" do return nil, e
+	fd := posix.open(strings.clone_to_cstring(resolved, context.temp_allocator), {.NOFOLLOW, .NONBLOCK, .CLOEXEC})
+	if fd < 0 do return nil, "ENOENT:cannot read file"
+	defer posix.close(fd)
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK || !posix.S_ISREG(st.st_mode) do return nil, "EPERM:not a regular file"
+	size := int(st.st_size)
+	if size > MAX_IMAGE_FILE do return nil, "EFBIG:file too large"
+	buf := make([]u8, size)
+	n := 0
+	for n < size {
+		k := posix.read(fd, raw_data(buf[n:]), uint(size - n))
+		if k < 0 && posix.errno() == .EINTR do continue
+		if k <= 0 do break
+		n += int(k)
+	}
+	return buf[:n], ""
 }
 
 remove_file :: proc(path: string) {

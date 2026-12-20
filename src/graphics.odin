@@ -210,8 +210,8 @@ kitty_load :: proc(t: ^Term, k: ^Kitty_Ctrl, b64: []u8) -> (pixels: []u8, w, h: 
 	case 'f', 't':
 		path := string(raw)
 		if e := kitty_file_allowed(path, k.t == 't'); e != "" do return nil, 0, 0, e
-		bytes, rerr := os.read_entire_file_from_path(path, context.allocator)
-		if rerr != nil do return nil, 0, 0, "ENOENT:cannot read file"
+		bytes, rerr := read_image_file(path)
+		if rerr != "" do return nil, 0, 0, rerr
 		owned = bytes
 		data = bytes
 		if k.O > 0 && k.O < len(data) do data = data[k.O:]
@@ -264,14 +264,11 @@ MAX_IMAGE_FILE :: 400 * 1024 * 1024
 
 // Escape sequences can come from untrusted output (ssh, cat of a file): only plain, bounded,
 // non-system files may be read, and t=t may only delete marked files directly inside a temp dir.
+// Rules on the path as given. read_image_file applies system_path again after resolving symlinks.
 kitty_file_allowed :: proc(path: string, temp: bool) -> string {
 	if !filepath.is_abs(path) do return "EPERM:path must be absolute"
 	clean, _ := filepath.clean(path, context.temp_allocator)
-	for p in ([?]string{"/proc/", "/sys/", "/dev/"}) do if strings.has_prefix(clean, p) && !strings.has_prefix(clean, "/dev/shm/") do return "EPERM:system path"
-	fi, err := os.stat(clean, context.temp_allocator)
-	if err != nil do return "ENOENT:cannot read file"
-	if fi.type != .Regular do return "EPERM:not a regular file"
-	if fi.size > MAX_IMAGE_FILE do return "EFBIG:file too large"
+	if e := system_path(clean); e != "" do return e
 	if temp {
 		if !strings.contains(filepath.base(clean), "tty-graphics-protocol") do return "EPERM:temp file name"
 		dir := filepath.dir(clean)
@@ -279,6 +276,12 @@ kitty_file_allowed :: proc(path: string, temp: bool) -> string {
 		tmp_clean, _ := filepath.clean(tmp, context.temp_allocator)
 		if dir != "/tmp" && dir != "/dev/shm" && (tmp == "" || dir != tmp_clean) do return "EPERM:not in a temp dir"
 	}
+	return ""
+}
+
+// Kernel and device files: readable, but never image data an attacker should be able to make us show.
+system_path :: proc(clean: string) -> string {
+	for p in ([?]string{"/proc/", "/sys/", "/dev/"}) do if strings.has_prefix(clean, p) && !strings.has_prefix(clean, "/dev/shm/") do return "EPERM:system path"
 	return ""
 }
 

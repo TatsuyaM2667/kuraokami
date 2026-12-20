@@ -132,6 +132,17 @@ shm_read :: proc(name: string, size: int) -> ([]u8, bool) {return nil, false}
 
 remove_file :: proc(path: string) {_ = os.remove(path)}
 
+// shortcut: Windows checks the path as given (no /proc or /dev to protect); symlinks are not resolved first.
+read_image_file :: proc(path: string) -> ([]u8, string) {
+	fi, err := os.stat(path, context.temp_allocator)
+	if err != nil do return nil, "ENOENT:cannot read file"
+	if fi.type != .Regular do return nil, "EPERM:not a regular file"
+	if fi.size > MAX_IMAGE_FILE do return nil, "EFBIG:file too large"
+	data, rerr := os.read_entire_file_from_path(path, context.allocator)
+	if rerr != nil do return nil, "ENOENT:cannot read file"
+	return data, ""
+}
+
 // shortcut: no quick terminal IPC on Windows yet (needs a named pipe); --quick opens a normal window.
 quick_send_toggle :: proc() -> bool {return false}
 quick_listen :: proc(on_toggle: proc()) -> bool {return false}
