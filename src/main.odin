@@ -1642,6 +1642,7 @@ click_to_move :: proc(t: ^Term, x, y: int) {
 
 on_wheel :: proc(e: sdl.MouseWheelEvent) {
 	px, py := int(e.mouse_x * app.density), int(e.mouse_y * app.density)
+	if py >= app.tabbar_h && agent_panel_wheel(px, e.y) do return
 	if app.tabbar_h > 0 && py < app.tabbar_h && e.integer_y != 0 { 	// wheel over the tab bar: switch tabs
 		switch_tab((app.cur + (len(app.tabs) - 1 if e.integer_y > 0 else 1)) % len(app.tabs))
 		return

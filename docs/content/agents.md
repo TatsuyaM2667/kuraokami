@@ -64,6 +64,8 @@ agent-splash-font = Noto Serif, DejaVu Serif, serif
 agent-panel = true                 # 右パネル（Ctrl+Shift+G でサイドバーと一緒に隠れる）
 ```
 
+パネルの中身が画面の高さに収まらないときは、**マウスホイールでスクロール**できます（ページの切り替えボタンは固定）。右端の細い棒が今の位置です。タスクはモデルと Effort のすぐ下に出ます。
+
 ### データの出どころ
 
 パネルは**Claude Code がもともと書いているファイルを読むだけ**です。Claude Code に何かを組み込んだり、通信を横取りしたりはしません。

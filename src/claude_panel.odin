@@ -179,6 +179,9 @@ Claude_Panel :: struct {
 	menu:           int, // 0 closed, 1 model, 2 effort
 	hits:           [dynamic]Panel_Hit,
 	over:           bool,
+	scroll:         f32, // pixels scrolled below the page switcher
+	max_scroll:     f32,
+	view_top:       f32,
 	status:         Claude_Status, // from `kuraokami claude-status`
 }
 
@@ -500,6 +503,13 @@ draw_agent_panel :: proc(w, h: int) {
 	y += uh + 20
 	row_h := uh + 12
 
+	// Below the page switcher the panel scrolls (mouse wheel); clip it to that area.
+	view_top := y
+	cp.view_top = view_top
+	flush(list, fonts.atlas)
+	scissor(int(X0), int(view_top), int(pw), max(0, h - int(view_top)))
+	y -= cp.scroll
+
 	switch cp.page {
 	case 0:
 		// Model and effort: a line each that opens a list of choices.
@@ -534,6 +544,31 @@ draw_agent_panel :: proc(w, h: int) {
 			y += 6
 		}
 		y += 6
+
+		// Tasks.
+		draw_ui_text(list, x0 + cw * 0.8, y, "タスク", dim)
+		if len(cp.todos) > 0 {
+			done := 0
+			for td in cp.todos do if td.status == "completed" do done += 1
+			cnt := fmt.tprintf("%d / %d", done, len(cp.todos))
+			draw_ui_text(list, x1 - cw * 0.8 - ui_text_width(cnt), y, cnt, dim)
+		}
+		y += uh + 6
+		if len(cp.todos) == 0 {
+			draw_ui_text(list, x0 + cw * 0.8, y, "Claude がタスクを作るとここに出ます", fade(cfg.fg, 0.4))
+			y += uh + 6
+		}
+		for td in cp.todos {
+			mark, col := "○", fade(cfg.fg, 0.75)
+			switch td.status {
+			case "completed": mark, col = "✓", fade(cfg.fg, 0.4)
+			case "in_progress": mark, col = "▸", fade(CLAUDE_ORANGE, 1)
+			}
+			draw_ui_text(list, x0 + cw * 0.8, y, mark, col)
+			draw_ui_text(list, x0 + cw * 3, y, ui_truncate(td.text, x1 - x0 - cw * 3.8), col)
+			y += uh + 4
+		}
+		y += 10
 
 		// Tokens and context.
 		card_top := y
@@ -609,38 +644,11 @@ draw_agent_panel :: proc(w, h: int) {
 		rounded_rect(list, x0, card_top, x1, y, 8, card_bg)
 		y += 10
 
-		// Tasks.
-		draw_ui_text(list, x0 + cw * 0.8, y, "タスク", dim)
-		if len(cp.todos) > 0 {
-			done := 0
-			for td in cp.todos do if td.status == "completed" do done += 1
-			cnt := fmt.tprintf("%d / %d", done, len(cp.todos))
-			draw_ui_text(list, x1 - cw * 0.8 - ui_text_width(cnt), y, cnt, dim)
-		}
-		y += uh + 6
-		if len(cp.todos) == 0 {
-			draw_ui_text(list, x0 + cw * 0.8, y, "Claude がタスクを作るとここに出ます", fade(cfg.fg, 0.4))
-			y += uh + 6
-		}
-		for td in cp.todos {
-			if y + uh > f32(h) - uh * 3 do break
-			mark, col := "○", fade(cfg.fg, 0.75)
-			switch td.status {
-			case "completed": mark, col = "✓", fade(cfg.fg, 0.4)
-			case "in_progress": mark, col = "▸", fade(CLAUDE_ORANGE, 1)
-			}
-			draw_ui_text(list, x0 + cw * 0.8, y, mark, col)
-			draw_ui_text(list, x0 + cw * 3, y, ui_truncate(td.text, x1 - x0 - cw * 3.8), col)
-			y += uh + 4
-		}
-		y += 10
-
 		// Files Claude edited.
-		if len(cp.files) > 0 && y + uh * 2 < f32(h) {
+		if len(cp.files) > 0 {
 			draw_ui_text(list, x0 + cw * 0.8, y, fmt.tprintf("編集したファイル  %d", len(cp.files)), dim)
 			y += uh + 6
 			for i := len(cp.files) - 1; i >= 0; i -= 1 {
-				if y + uh > f32(h) - 6 do break
 				draw_ui_text(list, x0 + cw * 0.8, y, ui_truncate(cp.files[i], x1 - x0 - cw * 1.6), fade(cfg.fg, 0.8))
 				y += uh + 4
 			}
@@ -649,7 +657,6 @@ draw_agent_panel :: proc(w, h: int) {
 		draw_ui_text(list, x0, y, "クリックで入力欄に入ります（Enter で実行）", fade(cfg.fg, 0.4))
 		y += uh + 8
 		for cmd in COMMANDS {
-			if y + uh * 2 > f32(h) do break
 			hh := uh * 2 + 10
 			rounded_rect(list, x0, y, x1, y + hh - 4, 8, fade(cfg.fg, 0.11 if hover(x0, y, x1, y + hh - 4, mx, my) else 0.05))
 			draw_ui_text(list, x0 + cw * 0.8, y + 4, cmd[0], strong)
@@ -660,7 +667,6 @@ draw_agent_panel :: proc(w, h: int) {
 	case 2:
 		if len(cp.sessions) == 0 do draw_ui_text(list, x0, y, "このフォルダの履歴はまだありません", fade(cfg.fg, 0.4))
 		for s in cp.sessions {
-			if y + uh * 2 > f32(h) do break
 			hh := uh * 2 + 10
 			current := strings.contains(cp.path, s.id)
 			rounded_rect(list, x0, y, x1, y + hh - 4, 8, fade(CLAUDE_ORANGE, 0.2) if current else fade(cfg.fg, 0.11 if hover(x0, y, x1, y + hh - 4, mx, my) else 0.05))
@@ -670,6 +676,29 @@ draw_agent_panel :: proc(w, h: int) {
 			y += hh
 		}
 	}
+
+	// Content height decides how far it scrolls; a thin bar shows where we are.
+	content := y + cp.scroll - view_top
+	view := f32(h) - view_top
+	cp.max_scroll = max(0, content + 12 - view)
+	cp.scroll = min(cp.scroll, cp.max_scroll)
+	flush(list, fonts.atlas)
+	scissor(0, 0, w, h)
+	if cp.max_scroll > 0 {
+		th := max(view * view / (content + 12), 24)
+		ty := view_top + (view - th) * cp.scroll / cp.max_scroll
+		rounded_rect(list, X1 - 5, ty, X1 - 2, ty + th, 1.5, fade(cfg.fg, 0.3 if cp.over else 0.15))
+	}
+}
+
+// Wheel over the panel scrolls it. Returns false when the pointer is elsewhere.
+agent_panel_wheel :: proc(px: int, dy: f32) -> bool {
+	w, h: c.int
+	_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
+	if agent_panel_w() == 0 || px < int(w) - agent_panel_w() do return false
+	cp.scroll = clamp(cp.scroll - dy * f32(fonts.ui_h) * 3, 0, cp.max_scroll)
+	app.redraw = true
+	return true
 }
 
 ago :: proc(t: time.Time) -> string {
@@ -691,9 +720,10 @@ agent_panel_click :: proc(px, py: int) -> bool {
 	x, y := f32(px), f32(py)
 	for hh in cp.hits {
 		if x < hh.x0 || x >= hh.x1 || y < hh.y0 || y >= hh.y1 do continue
+		if hh.act != .Page && y < cp.view_top do continue // scrolled under the switcher
 		switch hh.act {
 		case .Page:
-			cp.page, cp.menu = hh.n, 0
+			cp.page, cp.menu, cp.scroll = hh.n, 0, 0
 			if cp.page == 2 do cp.next_check, cp.sessions_at = 0, 0
 		case .Menu: cp.menu = 0 if cp.menu == hh.n else hh.n
 		case .Model: send(fmt.tprintf("/model %s\r", hh.arg)); cp.menu = 0; cp.next_check = app.now + 0.5
