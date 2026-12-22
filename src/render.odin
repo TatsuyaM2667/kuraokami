@@ -39,6 +39,8 @@ Fonts :: struct {
 	atlas_reset:            bool,
 	ui_face:                int, // proportional UI font (tab bar); -1 if none
 	ui_ascent, ui_h:        int,
+	title_face:             int, // large serif for the agent launch animation; -1 if none
+	title_ascent, title_h:  int,
 }
 
 Vertex :: struct {
@@ -122,6 +124,21 @@ fonts_load :: proc(px: int) {
 		}
 	}
 	if fonts.ui_face < 0 do fonts.ui_ascent, fonts.ui_h = fonts.ascent, fonts.cell_h
+	fonts.title_face, fonts.title_ascent, fonts.title_h = fonts.ui_face, fonts.ui_ascent, fonts.ui_h
+	if cfg.agent_splash {
+		if tf := find_family_list(cfg.agent_splash_font, false, false, false); tf != "" {
+			f := kf_open(strings.clone_to_cstring(tf, context.temp_allocator), c.int(f32(px) * 2.4 + 0.5))
+			delete(tf)
+			if f != nil {
+				append(&fonts.faces, f)
+				append(&fonts.paths, "")
+				fonts.title_face = len(fonts.faces) - 1
+				ta, tasc, tdesc, th: c.int
+				kf_metrics(f, &ta, &tasc, &tdesc, &th)
+				fonts.title_ascent, fonts.title_h = int(tasc), int(th)
+			}
+		}
+	}
 	atlas_clear()
 }
 
@@ -1205,6 +1222,19 @@ ui_truncate :: proc(s: string, max_w: f32) -> string {
 		w += a
 	}
 	return s
+}
+
+// Glyph from a given face, falling back like UI text when the face lacks the character.
+face_glyph :: proc(face: int, r: rune) -> Glyph {
+	if face >= 0 && kf_has(fonts.faces[face], u32(r)) != 0 do return get_glyph(face, kf_glyph_index(fonts.faces[face], u32(r)))
+	g, _ := ui_glyph(r)
+	return g
+}
+
+face_text_width :: proc(face: int, s: string) -> f32 {
+	w: f32
+	for r in s do w += face_glyph(face, r).adv
+	return w
 }
 
 // Draw UI text with y = top of the line box (ui_h tall). Returns width.

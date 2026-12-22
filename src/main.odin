@@ -29,6 +29,7 @@ Node :: struct {
 	cur_prev:       [2]f32, // previous target (for shaders)
 	cur_change:     f64,
 	anim_init:      bool,
+	splash:         f64, // when the agent launch animation started (0: none)
 }
 
 Tab :: struct {
@@ -473,7 +474,8 @@ layout :: proc() {
 	_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
 	app.tabbar_h = fonts.cell_h + 14 if tabbar_visible() else 0
 	sw := agent_sidebar_w() // agent sidebar on the left, below the tab bar
-	for tab in app.tabs do layout_node(view_root(tab), {sw, app.tabbar_h, int(w) - sw, int(h) - app.tabbar_h})
+	pw := agent_panel_w() // Claude Code panel on the right
+	for tab in app.tabs do layout_node(view_root(tab), {sw, app.tabbar_h, int(w) - sw - pw, int(h) - app.tabbar_h})
 	app.redraw = true
 	update_ime_rect()
 }
@@ -593,6 +595,10 @@ anim_tick :: proc(dt: f64) -> bool {
 				0.01,
 			)
 			if n.cur_vis != target || n.trail != n.cur_vis || n.scroll_vis != voff do ctx.active = true
+			if n.splash > 0 {
+				if app.now - n.splash < SPLASH_LEN do ctx.active = true
+				else do n.splash = 0
+			}
 		},
 		&ctx,
 	)
@@ -710,6 +716,8 @@ draw_overlay_ui :: proc(w, h: int) {
 	set_offset(0)
 	scissor(0, 0, w, h)
 	draw_agent_sidebar(w, h)
+	draw_agent_panel(w, h)
+	draw_splashes()
 	if app.tabbar_h > 0 do draw_tabbar(w)
 	if app.search_on {
 		leaf := current_tab().focus
@@ -827,6 +835,7 @@ render :: proc() {
 send :: proc(s: string) {
 	t := focused()
 	agent_user_input(t) // typing into an agent answers whatever it was waiting for
+	current_tab().focus.splash = 0 // typing skips the launch animation
 	if t.view_off != 0 {
 		sync.mutex_lock(&t.mu)
 		t.view_off = 0
@@ -1473,6 +1482,7 @@ url_at :: proc(t: ^Term, x, y: int) -> string {
 on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	px, py := int(e.x * app.density), int(e.y * app.density)
 	if e.down && agent_sidebar_visible() && agent_sidebar_click(px, py) do return
+	if e.down && agent_panel_click(px, py) do return
 	if (app.tabbar_h > 0 && py < app.tabbar_h) || (!e.down && app.tab_drag >= 0) {
 		w, h: c.int
 		_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
@@ -1547,6 +1557,9 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 	{
 		w, h: c.int
 		_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
+		on_panel := px >= int(w) - agent_panel_w()
+		if on_panel || on_panel != cp.over do app.redraw = true
+		cp.over = on_panel
 		if tabbar_motion(e, px, py, int(w)) {_ = sdl.SetCursor(app.cursor_arrow); return}
 	}
 	// Ctrl+hover shows where a link really goes (OSC 8 text can disguise its target).

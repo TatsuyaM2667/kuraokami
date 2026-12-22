@@ -113,6 +113,10 @@ keybind = ctrl+shift+t=new_tab
 | `agent-commands` | `claude, opencode, agy, antigravity, codex, gemini, aider, cursor-agent, goose, amp, crush, qwen, kimi` | エージェントとみなすコマンド名 |
 | `agent-sidebar` | `auto` | `auto`（エージェントがいるときだけ）/ `always` / `collapsed`（アイコンだけに折りたたんだ状態で始める）/ `never` |
 | `agent-notify` | `true` | 見ていないエージェントが入力待ち・応答完了になったら通知 |
+| `agent-splash` | `true` | Claude Code 起動時のアニメーション |
+| `agent-splash-name` | （空 = `$USER`） | 起動アニメーションのあいさつに出す名前 |
+| `agent-splash-font` | `Noto Serif, DejaVu Serif, serif` | 起動アニメーションの大きな文字のフォント |
+| `agent-panel` | `true` | フォーカス中の Claude Code の情報を右に出すパネル |
 
 ## キーバインド
 

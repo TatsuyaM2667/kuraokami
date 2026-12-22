@@ -29,13 +29,11 @@ agent_kind :: proc(name: string) -> (Agent_Kind, rune) {
 	return .Other, initial
 }
 
-@(private = "file")
 tri :: proc(list: ^[dynamic]Vertex, a, b, c: [2]f32, col: [4]u8) {
 	append(list, Vertex{a.x, a.y, 0, 0, col, 0}, Vertex{b.x, b.y, 0, 0, col, 0}, Vertex{c.x, c.y, 0, 0, col, 0})
 }
 
 // A line of width w from a to b.
-@(private = "file")
 seg :: proc(list: ^[dynamic]Vertex, a, b: [2]f32, w: f32, col: [4]u8) {
 	d := b - a
 	l := math.sqrt(d.x * d.x + d.y * d.y)
@@ -45,13 +43,11 @@ seg :: proc(list: ^[dynamic]Vertex, a, b: [2]f32, w: f32, col: [4]u8) {
 	tri(list, a + n, b - n, a - n, col)
 }
 
-@(private = "file")
 polar :: proc(c: [2]f32, r, deg: f32) -> [2]f32 {
 	a := deg * math.PI / 180
 	return c + {r * math.cos(a), r * math.sin(a)}
 }
 
-@(private = "file")
 disc :: proc(list: ^[dynamic]Vertex, c: [2]f32, r: f32, col: [4]u8) {
 	rounded_rect(list, c.x - r, c.y - r, c.x + r, c.y + r, r, col)
 }
@@ -61,11 +57,7 @@ draw_agent_mark :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, initial: rune,
 	col :: proc(rgb: u32, a: f32) -> [4]u8 {return rgba(rgb, u8(clamp(a, 0, 1) * 255))}
 	switch kind {
 	case .Claude:
-		// A burst of rays, alternating long and short.
-		for k in 0 ..< 12 {
-			outer := r if k % 2 == 0 else r * 0.72
-			seg(list, polar(c, r * 0.22, f32(k) * 30 - 90), polar(c, outer, f32(k) * 30 - 90), r * 0.2, col(0xD97757, a))
-		}
+		draw_claude_burst(list, c, r, 0, a)
 	case .Gemini:
 		// A four-pointed sparkle.
 		w := r * 0.26
@@ -97,6 +89,17 @@ draw_agent_mark :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, initial: rune,
 		buf, n := utf8.encode_rune(initial)
 		s := string(buf[:n])
 		draw_ui_text(list, c.x - ui_text_width(s) / 2, c.y - f32(fonts.ui_h) / 2, s, col(cfg.fg, a))
+	}
+}
+
+CLAUDE_ORANGE :: 0xD97757
+
+// A burst of rays, alternating long and short, turned by rot degrees.
+draw_claude_burst :: proc(list: ^[dynamic]Vertex, c: [2]f32, r, rot, a: f32) {
+	for k in 0 ..< 12 {
+		outer := r if k % 2 == 0 else r * 0.72
+		deg := f32(k) * 30 - 90 + rot
+		seg(list, polar(c, r * 0.22, deg), polar(c, outer, deg), r * 0.2, rgba(CLAUDE_ORANGE, u8(clamp(a, 0, 1) * 255)))
 	}
 }
 

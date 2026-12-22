@@ -1,0 +1,41 @@
+package kuraokami
+
+import "core:mem/virtual"
+import "core:testing"
+
+@(test)
+test_claude_panel_transcript :: proc(t: ^testing.T) {
+	testing.expect_value(t, claude_project_dir("/home/u/my.app")[len(claude_project_dir("/home/u/my.app")) - 15:], "/-home-u-my-app")
+	testing.expect_value(t, pretty_model("claude-opus-5-6"), "Opus 5.6")
+	testing.expect_value(t, pretty_model("claude-sonnet-4-5-20250929"), "Sonnet 4.5")
+	testing.expect_value(t, pretty_model("haiku"), "Haiku")
+	testing.expect_value(t, tokens_str(1234), "1.2k")
+	testing.expect_value(t, tokens_str(2_500_000), "2.50M")
+
+	cp = {}
+	cp.cwd = "/p"
+	cp.todos = make([dynamic]Todo, context.temp_allocator)
+	cp.files = make([dynamic]string, context.temp_allocator)
+	lines := [?]string {
+		// Two log lines of one streamed answer: its usage must count once (the later one wins).
+		`{"type":"assistant","message":{"id":"a","model":"claude-haiku-5-5","usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5,"output_tokens":3},"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"one","status":"completed"},{"content":"two","status":"in_progress"}]}}]}}`,
+		`{"type":"assistant","message":{"id":"a","model":"claude-haiku-5-5","usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5,"output_tokens":7},"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"/p/src/x.odin"}}]}}`,
+		`{"type":"user","message":{"content":"hi"}}`,
+		`not json`,
+		`{"type":"assistant","message":{"id":"b","model":"claude-opus-5-6","usage":{"input_tokens":20,"cache_read_input_tokens":200,"cache_creation_input_tokens":0,"output_tokens":4},"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/p/src/x.odin"}},{"type":"tool_use","name":"TaskCreate","input":{"subject":"three"}},{"type":"tool_use","name":"TaskUpdate","input":{"taskId":"3","status":"in_progress"}}]}}`,
+	}
+	for l in lines do panel_line(l)
+	testing.expect_value(t, cp.sum, [4]i64{30, 300, 5, 11})
+	testing.expect_value(t, cp.last, [4]i64{20, 200, 0, 4})
+	testing.expect_value(t, cp.model, "claude-opus-5-6")
+	testing.expect_value(t, len(cp.files), 1)
+	if len(cp.files) == 1 do testing.expect_value(t, cp.files[0], "src/x.odin")
+	testing.expect_value(t, len(cp.todos), 3)
+	if len(cp.todos) == 3 {
+		testing.expect_value(t, cp.todos[1].status, "in_progress")
+		testing.expect_value(t, cp.todos[2].text, "three")
+		testing.expect_value(t, cp.todos[2].status, "in_progress")
+	}
+	virtual.arena_destroy(&cp.arena)
+	cp = {}
+}

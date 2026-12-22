@@ -1,0 +1,669 @@
+package kuraokami
+
+// Claude Code, dressed up: a launch animation when it starts in a pane, and a panel on the right for
+// the focused Claude Code pane (model, effort, tokens, context, tasks, edited files, commands, past
+// sessions). Everything the panel shows comes from files Claude Code already writes:
+//   ~/.claude/projects/<cwd with non-alphanumerics as '-'>/<session>.jsonl   the transcript
+//   ~/.claude/settings.json, <cwd>/.claude/settings(.local).json            model / effortLevel
+// Buttons type into the pane like the user would (/model, /effort, /resume ...); nothing else is touched.
+
+import "base:runtime"
+import "core:c"
+import "core:c/libc"
+import "core:encoding/json"
+import "core:fmt"
+import "core:mem/virtual"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:sync"
+import "core:time"
+import sdl "vendor:sdl3"
+
+// ---------- launch animation ----------
+
+SPLASH_LEN :: 3.4 // seconds
+
+// Phase 0..1 (eased) of a step starting at start and lasting dur.
+@(private = "file")
+ph :: proc(s, start, dur: f32) -> f32 {return ease_out(f64((s - start) / dur))}
+
+@(private = "file")
+fade :: proc(c: u32, a: f32) -> [4]u8 {return rgba(c, u8(clamp(a, 0, 1) * 255))}
+
+draw_splashes :: proc() {
+	if len(app.tabs) == 0 do return
+	for_leaves(view_root(current_tab()), proc(n: ^Node, _: rawptr) {
+		if n.splash > 0 && app.now - n.splash < SPLASH_LEN do draw_splash(n)
+	}, nil)
+}
+
+// Wipe -> a spark that blooms into the burst -> "Claude Code" typed beside it -> streaks -> greeting -> fade.
+draw_splash :: proc(n: ^Node) {
+	s := f32(app.now - n.splash)
+	r := n.rect
+	x0, y0, x1, y1 := f32(r.x), f32(r.y), f32(r.x + r.w), f32(r.y + r.h)
+	c := [2]f32{(x0 + x1) / 2, (y0 + y1) / 2}
+	list := &ren.ov
+	flush(list, fonts.atlas)
+	scissor(r.x, r.y, r.w, r.h)
+	defer {flush(list, fonts.atlas); scissor(0, 0, ren.width, ren.height)}
+
+	out := 1 - ph(s, 3.0, 0.4) // the whole overlay fades at the end
+	bg := mix(cfg.bg, 0x000000, 0.35)
+	if s < 0.45 {
+		// Diagonal wipe from the lower left: an orange band leading, the dark backdrop behind it.
+		u := [2]f32{0.7071, -0.7071}
+		v := [2]f32{0.7071, 0.7071}
+		half := (x1 - x0 + y1 - y0) * 0.3536 // half the rectangle's extent along u
+		band := half * 0.5
+		f := -half + ph(s, 0, 0.45) * (2 * half + band)
+		strip :: proc(list: ^[dynamic]Vertex, c, u, v: [2]f32, p0, p1, l: f32, col: [4]u8) {
+			if p1 <= p0 do return
+			tri(list, c + u * p0 - v * l, c + u * p1 - v * l, c + u * p1 + v * l, col)
+			tri(list, c + u * p0 - v * l, c + u * p1 + v * l, c + u * p0 + v * l, col)
+		}
+		strip(list, c, u, v, -half - 1, f - band, 2 * half, rgba(bg))
+		strip(list, c, u, v, f - band, f, 2 * half, rgba(CLAUDE_ORANGE))
+	} else do quad(list, x0, y0, x1, y1, fade(bg, out))
+
+	// Layout of the burst + title.
+	title := "Claude Code"
+	R := f32(fonts.title_h) * 0.5
+	gap := R * 0.6
+	tw := face_text_width(fonts.title_face, title)
+	total := 2 * R + gap + tw
+	lx_end := c.x - total / 2 + R
+	lx := c.x + (lx_end - c.x) * ph(s, 1.05, 0.55)
+	gone := 1 - ph(s, 2.1, 0.35) // burst and title fade before the greeting
+
+	// Glow: stacked translucent discs make a soft radial gradient around the burst.
+	if s > 0.35 {
+		ga := ph(s, 0.35, 0.5) * (1 - 0.6 * ph(s, 2.1, 0.5)) * out
+		gr := min(x1 - x0, y1 - y0) * 0.45
+		for k in 1 ..= 24 do disc(list, {lx, c.y}, gr * f32(k) / 24, fade(CLAUDE_ORANGE, 0.011 * ga))
+	}
+	if s > 0.35 && s < 0.8 do disc(list, {lx, c.y}, 3 * ph(s, 0.35, 0.2) * (1 - ph(s, 0.6, 0.2)) + 0.5, fade(0xFFE8DC, out))
+	if g := ph(s, 0.6, 0.5); g > 0 && gone > 0 do draw_claude_burst(list, {lx, c.y}, R * g, (1 - g) * -90, gone * out)
+
+	// Title, revealed letter by letter (the next letter fades in).
+	if s > 1.1 && gone > 0 {
+		shown := clamp((s - 1.1) / 0.6, 0, 1) * f32(len(title))
+		x := lx_end + R + gap
+		base := c.y - f32(fonts.title_h) / 2 + f32(fonts.title_ascent)
+		for ch, i in title {
+			a := clamp(shown - f32(i), 0, 1)
+			g := face_glyph(fonts.title_face, ch)
+			if a > 0 do glyph_at(list, g, x, base, fade(mix(cfg.fg, 0xFFFFFF, 0.3), a * gone * out))
+			x += g.adv
+		}
+	}
+
+	// Streaks flying outward as the title goes.
+	if s > 2.1 && s < 2.8 {
+		q := (s - 2.1) / 0.7
+		far := min(x1 - x0, y1 - y0) * 0.6
+		for k in 0 ..< 14 {
+			deg := f32(k) * 25.7 + f32(k * k % 7) * 9
+			d := R * 1.2 + q * far * (0.6 + 0.06 * f32(k % 7))
+			seg(list, polar(c, d, deg), polar(c, d + far * 0.12, deg), 1.5, fade(mix(CLAUDE_ORANGE, 0xFFFFFF, 0.4), (1 - q) * 0.8))
+		}
+	}
+
+	// Greeting.
+	if a := ph(s, 2.45, 0.45) * out; a > 0 {
+		greet, name := splash_greeting()
+		uh := f32(fonts.ui_h)
+		mr := uh * 0.4
+		gw := ui_text_width(greet)
+		nw := ui_text_width(name)
+		x := c.x - (mr * 2 + uh * 0.5 + gw + nw) / 2
+		y := c.y - uh / 2 + (1 - a) * 10
+		draw_claude_burst(list, {x + mr, y + uh / 2}, mr, 0, a)
+		x += mr * 2 + uh * 0.5
+		x += draw_ui_text(list, x, y, greet, fade(cfg.fg, a))
+		draw_ui_text(list, x, y, name, fade(CLAUDE_ORANGE, a))
+	}
+}
+
+splash_greeting :: proc() -> (greet, name: string) {
+	now := libc.time(nil)
+	hour := 12
+	if tm := libc.localtime(&now); tm != nil do hour = int(tm.tm_hour)
+	greet = "おはようございます" if hour >= 5 && hour < 11 else "こんにちは" if hour >= 11 && hour < 18 else "こんばんは"
+	name = cfg.agent_splash_name
+	if name == "" do name = os.get_env("USER", context.temp_allocator)
+	if name == "" do name = os.get_env("USERNAME", context.temp_allocator)
+	if name != "" do greet = fmt.tprintf("%s、", greet)
+	return
+}
+
+// ---------- panel data ----------
+
+Todo :: struct {
+	id, text, status: string,
+}
+
+Claude_Session :: struct {
+	id, title, model: string,
+	mtime:            time.Time,
+}
+
+Panel_Act :: enum u8 {Page, Menu, Model, Effort, Command, Resume}
+
+Panel_Hit :: struct {
+	x0, y0, x1, y1: f32,
+	act:            Panel_Act,
+	arg:            string,
+	n:              int,
+}
+
+Claude_Panel :: struct {
+	arena:          virtual.Arena, // everything below that is a string or slice lives here
+	term:           ^Term, // pane shown (nil: panel hidden)
+	cwd:            string,
+	since:          time.Time, // when that Claude Code started (older transcripts are other sessions)
+	path:           string, // transcript being followed
+	offset:         i64,
+	model:          string, // model of the latest answer
+	last_id:        string,
+	last, sum:      [4]i64, // input, cache read, cache write, output
+	todos:          [dynamic]Todo,
+	files:          [dynamic]string,
+	set_model:      string, // from settings.json
+	set_effort:     string,
+	next_check:     f64,
+	sessions:       []Claude_Session,
+	sessions_at:    f64,
+	page:           int, // 0 overview, 1 commands, 2 sessions
+	menu:           int, // 0 closed, 1 model, 2 effort
+	hits:           [dynamic]Panel_Hit,
+	over:           bool,
+}
+
+cp: Claude_Panel
+
+@(private = "file")
+al :: proc() -> runtime.Allocator {return virtual.arena_allocator(&cp.arena)}
+
+// The focused pane, if Claude Code runs there and the panel is on.
+claude_panel_term :: proc() -> (^Term, string, f64) {
+	if !cfg.agent_panel || !app.agents_on || len(app.tabs) == 0 do return nil, "", 0
+	t := focused()
+	sync.mutex_lock(&t.mu)
+	defer sync.mutex_unlock(&t.mu)
+	if t.agent.name != "claude" || t.agent.done do return nil, "", 0
+	return t, strings.clone(t.cwd, context.temp_allocator), time.duration_seconds(time.tick_since(t.agent.started))
+}
+
+// Hidden when it would leave the terminal narrower than 50 columns.
+agent_panel_w :: proc() -> int {
+	if cp.term == nil do return 0
+	w, h: c.int
+	_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
+	pw := 32 * fonts.cell_w
+	rail := SIDEBAR_RAIL_CELLS * fonts.cell_w if agent_sidebar_visible() else 0
+	return pw if int(w) - rail - pw >= 50 * fonts.cell_w else 0
+}
+
+// The expanded sidebar and the panel together would squeeze the terminal: fold the sidebar to its rail.
+panel_folds_sidebar :: proc() -> bool {
+	if agent_panel_w() == 0 do return false
+	w, h: c.int
+	_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
+	return int(w) - 30 * fonts.cell_w - agent_panel_w() < 50 * fonts.cell_w
+}
+
+// Per agent_tick: follow the focus, re-read the transcript once a second.
+agent_panel_tick :: proc() {
+	t, cwd, age := claude_panel_term()
+	if t != cp.term || cwd != cp.cwd {
+		virtual.arena_free_all(&cp.arena)
+		page := cp.page
+		hits := cp.hits
+		clear(&hits)
+		arena := cp.arena
+		cp = {arena = arena, hits = hits, page = page, term = t}
+		cp.cwd = strings.clone(cwd, al())
+		cp.since = time.time_add(time.now(), -time.Duration(age * f64(time.Second)) - 5 * time.Second)
+		cp.todos = make([dynamic]Todo, al())
+		cp.files = make([dynamic]string, al())
+		layout()
+	}
+	if t == nil || app.now < cp.next_check do return
+	cp.next_check = app.now + 1
+	panel_refresh()
+	app.redraw = true
+}
+
+claude_home :: proc() -> string {return fmt.tprintf("%s/.claude", home_dir())}
+
+// Claude Code names a project's folder after its path with every non-alphanumeric byte as '-'.
+claude_project_dir :: proc(cwd: string) -> string {
+	b := transmute([]u8)strings.clone(cwd, context.temp_allocator)
+	for &ch in b do if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9') do ch = '-'
+	return fmt.tprintf("%s/projects/%s", claude_home(), string(b))
+}
+
+@(private = "file")
+jstr :: proc(o: json.Object, k: string) -> string {
+	s, _ := o[k].(json.String)
+	return s
+}
+
+@(private = "file")
+jnum :: proc(o: json.Object, k: string) -> i64 {
+	#partial switch x in o[k] {
+	case json.Integer: return i64(x)
+	case json.Float: return i64(x)
+	}
+	return 0
+}
+
+@(private = "file")
+read_settings :: proc(path: string) {
+	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	if err != nil do return
+	v, jerr := json.parse_string(string(data), allocator = context.temp_allocator)
+	if jerr != nil do return
+	o, ok := v.(json.Object)
+	if !ok do return
+	if m := jstr(o, "model"); m != "" do cp.set_model = strings.clone(m, al())
+	if e := jstr(o, "effortLevel"); e != "" do cp.set_effort = strings.clone(e, al())
+}
+
+// Transcripts (*.jsonl) of the project, newest first.
+@(private = "file")
+transcripts :: proc() -> []os.File_Info {
+	fis, err := os.read_all_directory_by_path(claude_project_dir(cp.cwd), context.temp_allocator)
+	if err != nil do return nil
+	out := make([dynamic]os.File_Info, context.temp_allocator)
+	for fi in fis do if fi.type == .Regular && strings.has_suffix(fi.name, ".jsonl") do append(&out, fi)
+	slice.sort_by(out[:], proc(a, b: os.File_Info) -> bool {return time.diff(a.modification_time, b.modification_time) < 0})
+	return out[:]
+}
+
+panel_refresh :: proc() {
+	read_settings(fmt.tprintf("%s/settings.json", claude_home()))
+	read_settings(fmt.tprintf("%s/.claude/settings.json", cp.cwd))
+	read_settings(fmt.tprintf("%s/.claude/settings.local.json", cp.cwd))
+	ts := transcripts()
+	// The session of this Claude Code: the newest transcript written since it started (/clear starts a new one).
+	if len(ts) > 0 && time.diff(cp.since, ts[0].modification_time) >= 0 && ts[0].fullpath != cp.path {
+		cp.path = strings.clone(ts[0].fullpath, al())
+		cp.offset, cp.model, cp.last_id, cp.last, cp.sum = 0, "", "", {}, {}
+		clear(&cp.todos)
+		clear(&cp.files)
+	}
+	if cp.page == 2 && app.now - cp.sessions_at > 5 do load_sessions(ts)
+	if cp.path == "" do return
+	f, err := os.open(cp.path)
+	if err != nil do return
+	defer os.close(f)
+	size, _ := os.file_size(f)
+	if size < cp.offset do cp.offset = 0
+	if size == cp.offset do return
+	buf := make([]u8, min(size - cp.offset, 64 << 20), context.temp_allocator)
+	n, _ := os.read_at(f, buf, cp.offset)
+	data := string(buf[:n])
+	end := strings.last_index_byte(data, '\n')
+	if end < 0 do return // wait for the line to be complete
+	rest := data[:end + 1]
+	for line in strings.split_lines_iterator(&rest) do if len(line) > 0 do panel_line(line)
+	cp.offset += i64(end + 1)
+}
+
+panel_line :: proc(line: string) {
+	v, err := json.parse_string(line, allocator = context.temp_allocator)
+	if err != nil do return
+	o, ok := v.(json.Object)
+	if !ok || jstr(o, "type") != "assistant" do return
+	msg, mok := o["message"].(json.Object)
+	if !mok do return
+	if m := jstr(msg, "model"); m != "" && m != "<synthetic>" && m != cp.model do cp.model = strings.clone(m, al())
+	if u, uok := msg["usage"].(json.Object); uok {
+		cur := [4]i64{jnum(u, "input_tokens"), jnum(u, "cache_read_input_tokens"), jnum(u, "cache_creation_input_tokens"), jnum(u, "output_tokens")}
+		// A streamed answer is logged once per content block with the same id and usage: count it once.
+		id := jstr(msg, "id")
+		if id != "" && id == cp.last_id do cp.sum -= cp.last
+		cp.sum += cur
+		sidechain, _ := o["isSidechain"].(json.Boolean)
+		if !sidechain do cp.last = cur
+		if id != cp.last_id do cp.last_id = strings.clone(id, al())
+	}
+	content, _ := msg["content"].(json.Array)
+	for item in content {
+		it, iok := item.(json.Object)
+		if !iok || jstr(it, "type") != "tool_use" do continue
+		in_, _ := it["input"].(json.Object)
+		switch jstr(it, "name") {
+		case "TodoWrite":
+			clear(&cp.todos)
+			todos, _ := in_["todos"].(json.Array)
+			for td in todos {
+				tdo, tok := td.(json.Object)
+				if tok do append(&cp.todos, Todo{"", strings.clone(jstr(tdo, "content"), al()), strings.clone(jstr(tdo, "status"), al())})
+			}
+		// shortcut: the newer task tools are followed by assuming ids count up from 1 per session, which is what Claude Code does today; read the tool results if that changes.
+		case "TaskCreate":
+			append(&cp.todos, Todo{fmt.aprintf("%d", len(cp.todos) + 1, allocator = al()), strings.clone(jstr(in_, "subject"), al()), "pending"})
+		case "TaskUpdate":
+			id, st := jstr(in_, "taskId"), jstr(in_, "status")
+			for &td in cp.todos do if td.id == id && st != "" do td.status = strings.clone(st, al())
+		case "Edit", "Write", "MultiEdit", "NotebookEdit":
+			p := jstr(in_, "file_path")
+			if p == "" do p = jstr(in_, "notebook_path")
+			if p == "" do break
+			if strings.has_prefix(p, cp.cwd) && len(p) > len(cp.cwd) do p = strings.trim_left(p[len(cp.cwd):], "/")
+			if !slice.contains(cp.files[:], p) do append(&cp.files, strings.clone(p, al()))
+		}
+	}
+}
+
+// Past sessions of the project: title = the first thing the user typed.
+@(private = "file")
+load_sessions :: proc(ts: []os.File_Info) {
+	cp.sessions_at = app.now
+	out := make([dynamic]Claude_Session, al())
+	for fi in ts[:min(len(ts), 15)] {
+		f, err := os.open(fi.fullpath)
+		if err != nil do continue
+		buf: [65536]u8
+		n, _ := os.read(f, buf[:])
+		os.close(f)
+		data := string(buf[:n])
+		sess := Claude_Session{id = strings.clone(strings.trim_suffix(fi.name, ".jsonl"), al()), mtime = fi.modification_time}
+		for line in strings.split_lines_iterator(&data) {
+			if sess.title != "" && sess.model != "" do break
+			v, jerr := json.parse_string(line, allocator = context.temp_allocator)
+			if jerr != nil do continue
+			o, _ := v.(json.Object)
+			msg, _ := o["message"].(json.Object)
+			switch jstr(o, "type") {
+			case "user":
+				t := strings.trim_space(jstr(msg, "content"))
+				if sess.title == "" && t != "" && !strings.has_prefix(t, "<") && !strings.has_prefix(t, "Caveat:") {
+					if i := strings.index_byte(t, '\n'); i >= 0 do t = t[:i]
+					sess.title = strings.clone(t[:min(len(t), 200)], al())
+				}
+			case "assistant":
+				if m := jstr(msg, "model"); sess.model == "" && m != "" && m != "<synthetic>" do sess.model = strings.clone(m, al())
+			}
+		}
+		if sess.title == "" do sess.title = "（無題）"
+		append(&out, sess)
+	}
+	cp.sessions = out[:]
+}
+
+// "claude-opus-5-6" -> "Opus 5.6", "sonnet[1m]" -> "Sonnet [1m]"
+pretty_model :: proc(id: string) -> string {
+	if id == "" do return "—"
+	s := strings.trim_prefix(id, "claude-")
+	parts := strings.split(s, "-", context.temp_allocator)
+	b := strings.builder_make(context.temp_allocator)
+	for p, i in parts {
+		if len(p) == 8 && strings.trim_left(p, "0123456789") == "" do continue // release date
+		if i == 0 {
+			strings.write_string(&b, strings.to_upper(p[:1], context.temp_allocator))
+			strings.write_string(&b, p[1:])
+		} else {
+			strings.write_byte(&b, ' ' if i == 1 else '.')
+			strings.write_string(&b, p)
+		}
+	}
+	return strings.to_string(b)
+}
+
+tokens_str :: proc(n: i64) -> string {
+	if n >= 1_000_000 do return fmt.tprintf("%.2fM", f64(n) / 1e6)
+	if n >= 1000 do return fmt.tprintf("%.1fk", f64(n) / 1e3)
+	return fmt.tprintf("%d", n)
+}
+
+// ---------- panel drawing ----------
+
+MODELS := [?][3]string{{"opus", "Opus", "深い推論"}, {"sonnet", "Sonnet", "日常の主力"}, {"haiku", "Haiku", "速くて軽い"}, {"fable", "Fable", "最も高性能"}}
+EFFORTS := [?][2]string{{"low", "素早い応答"}, {"medium", "バランス"}, {"high", "丁寧"}, {"xhigh", "さらに丁寧"}, {"max", "全力"}}
+COMMANDS := [?][2]string {
+	{"/compact", "会話を要約して文脈を空ける"},
+	{"/clear", "新しい会話を始める"},
+	{"/resume", "以前の会話を再開する"},
+	{"/rewind", "以前の時点に戻る"},
+	{"/context", "文脈の内訳を見る"},
+	{"/usage", "使用量とプランの上限"},
+	{"/model", "モデルを切り替える"},
+	{"/effort", "思考の深さを変える"},
+	{"/review", "変更をレビューする"},
+	{"/init", "CLAUDE.md を作る"},
+	{"/memory", "記憶ファイルを編集する"},
+	{"/agents", "サブエージェントを管理する"},
+	{"/mcp", "MCP サーバーを管理する"},
+	{"/permissions", "権限の設定"},
+	{"/export", "会話を書き出す"},
+}
+
+effort_level :: proc(e: string) -> int {
+	for x, i in EFFORTS do if x[0] == e do return i + 1
+	return 0
+}
+
+@(private = "file")
+signal_bars :: proc(list: ^[dynamic]Vertex, x, y, h: f32, level: int, col: u32) {
+	for i in 0 ..< 5 {
+		bh := h * f32(i + 1) / 5
+		bx := x + f32(i) * 4
+		quad(list, bx, y + h - bh, bx + 3, y + h, fade(col if i < level else cfg.fg, 1 if i < level else 0.18))
+	}
+}
+
+draw_agent_panel :: proc(w, h: int) {
+	pw := f32(agent_panel_w())
+	if pw <= 0 do return
+	list := &ren.ov
+	clear(&cp.hits)
+	cw, uh := f32(fonts.cell_w), f32(fonts.ui_h)
+	X0, X1 := f32(w) - pw, f32(w)
+	top := f32(app.tabbar_h)
+	mx, my := app.mouse_px.x, app.mouse_px.y
+	quad(list, X0, top, X1, f32(h), fade(0x000000, 0.22))
+	quad(list, X0, top, X0 + 1, f32(h), fade(cfg.fg, 0.08))
+	x0, x1 := X0 + cw, X1 - cw
+	y := top + 10
+	hover :: proc(a, b, c, d, mx, my: f32) -> bool {return mx >= a && mx < c && my >= b && my < d}
+	hit :: proc(a, b, c, d: f32, act: Panel_Act, arg := "", n := 0) {append(&cp.hits, Panel_Hit{a, b, c, d, act, arg, n})}
+	dim := fade(cfg.fg, 0.5)
+	strong := fade(cfg.fg, 0.95)
+	card_bg := fade(cfg.fg, 0.06)
+
+	// Header: mark, name, folder.
+	draw_claude_burst(list, {x0 + uh * 0.4, y + uh / 2}, uh * 0.4, 0, 1)
+	tx := x0 + uh * 1.1
+	tx += draw_ui_text(list, tx, y, "Claude Code", strong)
+	folder := cp.cwd[strings.last_index_byte(cp.cwd, '/') + 1:]
+	draw_ui_text(list, tx + cw, y, ui_truncate(folder, x1 - tx - cw), dim)
+	y += uh + 12
+
+	// Page switcher.
+	pages := [3]string{"概要", "コマンド", "履歴"}
+	segw := (x1 - x0) / 3
+	rounded_rect(list, x0, y, x1, y + uh + 10, 8, card_bg)
+	for p, i in pages {
+		a := x0 + segw * f32(i)
+		if i == cp.page do rounded_rect(list, a + 2, y + 2, a + segw - 2, y + uh + 8, 7, fade(CLAUDE_ORANGE, 0.85))
+		else if hover(a, y, a + segw, y + uh + 10, mx, my) do rounded_rect(list, a + 2, y + 2, a + segw - 2, y + uh + 8, 7, fade(cfg.fg, 0.08))
+		draw_ui_text(list, a + (segw - ui_text_width(p)) / 2, y + 5, p, fade(cfg.bg, 1) if i == cp.page else strong)
+		hit(a, y, a + segw, y + uh + 10, .Page, "", i)
+	}
+	y += uh + 20
+	row_h := uh + 12
+
+	switch cp.page {
+	case 0:
+		// Model and effort: a line each that opens a list of choices.
+		cur_model := cp.model if cp.model != "" else cp.set_model
+		lines := [2]string{"モデル", "Effort"}
+		vals := [2]string{pretty_model(cur_model), cp.set_effort if cp.set_effort != "" else "—"}
+		for i in 0 ..< 2 {
+			open := cp.menu == i + 1
+			hv := hover(x0, y, x1, y + row_h, mx, my)
+			rounded_rect(list, x0, y, x1, y + row_h, 8, fade(CLAUDE_ORANGE, 0.25) if open else fade(cfg.fg, 0.1 if hv else 0.06))
+			lx := x0 + cw * 0.8 + draw_ui_text(list, x0 + cw * 0.8, y + 6, lines[i], dim)
+			draw_ui_text(list, lx + cw, y + 6, vals[i], fade(CLAUDE_ORANGE, 1) if i == 1 else strong)
+			if i == 1 do signal_bars(list, x1 - cw * 2.5 - 20, y + 8, uh - 4, effort_level(cp.set_effort), CLAUDE_ORANGE)
+			draw_ui_text(list, x1 - cw * 1.6, y + 6, "▴" if open else "▾", dim)
+			hit(x0, y, x1, y + row_h, .Menu, "", i + 1)
+			y += row_h + 4
+			if !open do continue
+			n := len(MODELS) if i == 0 else len(EFFORTS)
+			for k in 0 ..< n {
+				key, name, desc := "", "", ""
+				if i == 0 do key, name, desc = MODELS[k][0], MODELS[k][1], MODELS[k][2]
+				else do key, name, desc = EFFORTS[k][0], EFFORTS[k][0], EFFORTS[k][1]
+				sel := strings.contains(strings.to_lower(cur_model, context.temp_allocator), key) if i == 0 else cp.set_effort == key
+				if hover(x0, y, x1, y + row_h, mx, my) || sel do rounded_rect(list, x0 + 4, y, x1 - 4, y + row_h, 7, fade(CLAUDE_ORANGE, 0.22) if sel else fade(cfg.fg, 0.08))
+				ix := x0 + cw
+				if i == 1 {signal_bars(list, ix, y + 8, uh - 4, k + 1, CLAUDE_ORANGE); ix += 28}
+				draw_ui_text(list, ix, y + 6, name, strong)
+				draw_ui_text(list, x1 - cw - ui_text_width(desc), y + 6, desc, dim)
+				hit(x0, y, x1, y + row_h, .Model if i == 0 else .Effort, key)
+				y += row_h
+			}
+			y += 6
+		}
+		y += 6
+
+		// Tokens and context.
+		card_top := y
+		y += 8
+		draw_ui_text(list, x0 + cw * 0.8, y, "トークン（このセッション）", dim)
+		y += uh + 6
+		if cp.path == "" {
+			draw_ui_text(list, x0 + cw * 0.8, y, "最初の応答の後に表示されます", dim)
+			y += uh + 6
+		} else {
+			kv := [4][2]string {
+				{"入力", tokens_str(cp.sum[0])},
+				{"キャッシュ読み込み", tokens_str(cp.sum[1])},
+				{"キャッシュ書き込み", tokens_str(cp.sum[2])},
+				{"出力", tokens_str(cp.sum[3])},
+			}
+			for e in kv {
+				draw_ui_text(list, x0 + cw * 0.8, y, e[0], fade(cfg.fg, 0.75))
+				draw_ui_text(list, x1 - cw * 0.8 - ui_text_width(e[1]), y, e[1], strong)
+				y += uh + 4
+			}
+		}
+		y += 4
+		used := cp.last[0] + cp.last[1] + cp.last[2] + cp.last[3]
+		window := i64(1_000_000) if strings.contains(cp.set_model, "[1m]") || used > 200_000 else 200_000
+		pct := f32(used) / f32(window)
+		ptxt := fmt.tprintf("%d%%", int(pct * 100 + 0.5))
+		draw_ui_text(list, x0 + cw * 0.8, y, "コンテキスト", dim)
+		draw_ui_text(list, x1 - cw * 0.8 - ui_text_width(ptxt), y, ptxt, fade(CLAUDE_ORANGE, 1))
+		y += uh + 6
+		rounded_rect(list, x0 + cw * 0.8, y, x1 - cw * 0.8, y + 6, 3, fade(cfg.fg, 0.12))
+		if pct > 0 do rounded_rect(list, x0 + cw * 0.8, y, x0 + cw * 0.8 + (x1 - x0 - cw * 1.6) * min(pct, 1), y + 6, 3, fade(mix(0x8FA8FF, CLAUDE_ORANGE, min(pct, 1)), 1))
+		y += 12
+		draw_ui_text(list, x0 + cw * 0.8, y, fmt.tprintf("%s / %s", tokens_str(used), tokens_str(window)), strong)
+		y += uh + 10
+		rounded_rect(list, x0, card_top, x1, y, 8, card_bg)
+		y += 10
+
+		// Tasks.
+		draw_ui_text(list, x0 + cw * 0.8, y, "タスク", dim)
+		if len(cp.todos) > 0 {
+			done := 0
+			for td in cp.todos do if td.status == "completed" do done += 1
+			cnt := fmt.tprintf("%d / %d", done, len(cp.todos))
+			draw_ui_text(list, x1 - cw * 0.8 - ui_text_width(cnt), y, cnt, dim)
+		}
+		y += uh + 6
+		if len(cp.todos) == 0 {
+			draw_ui_text(list, x0 + cw * 0.8, y, "Claude がタスクを作るとここに出ます", fade(cfg.fg, 0.4))
+			y += uh + 6
+		}
+		for td in cp.todos {
+			if y + uh > f32(h) - uh * 3 do break
+			mark, col := "○", fade(cfg.fg, 0.75)
+			switch td.status {
+			case "completed": mark, col = "✓", fade(cfg.fg, 0.4)
+			case "in_progress": mark, col = "▸", fade(CLAUDE_ORANGE, 1)
+			}
+			draw_ui_text(list, x0 + cw * 0.8, y, mark, col)
+			draw_ui_text(list, x0 + cw * 3, y, ui_truncate(td.text, x1 - x0 - cw * 3.8), col)
+			y += uh + 4
+		}
+		y += 10
+
+		// Files Claude edited.
+		if len(cp.files) > 0 && y + uh * 2 < f32(h) {
+			draw_ui_text(list, x0 + cw * 0.8, y, fmt.tprintf("編集したファイル  %d", len(cp.files)), dim)
+			y += uh + 6
+			for i := len(cp.files) - 1; i >= 0; i -= 1 {
+				if y + uh > f32(h) - 6 do break
+				draw_ui_text(list, x0 + cw * 0.8, y, ui_truncate(cp.files[i], x1 - x0 - cw * 1.6), fade(cfg.fg, 0.8))
+				y += uh + 4
+			}
+		}
+	case 1:
+		draw_ui_text(list, x0, y, "クリックで入力欄に入ります（Enter で実行）", fade(cfg.fg, 0.4))
+		y += uh + 8
+		for cmd in COMMANDS {
+			if y + uh * 2 > f32(h) do break
+			hh := uh * 2 + 10
+			rounded_rect(list, x0, y, x1, y + hh - 4, 8, fade(cfg.fg, 0.11 if hover(x0, y, x1, y + hh - 4, mx, my) else 0.05))
+			draw_ui_text(list, x0 + cw * 0.8, y + 4, cmd[0], strong)
+			draw_ui_text(list, x0 + cw * 0.8, y + 4 + uh, ui_truncate(cmd[1], x1 - x0 - cw * 1.6), dim)
+			hit(x0, y, x1, y + hh - 4, .Command, cmd[0])
+			y += hh
+		}
+	case 2:
+		if len(cp.sessions) == 0 do draw_ui_text(list, x0, y, "このフォルダの履歴はまだありません", fade(cfg.fg, 0.4))
+		for s in cp.sessions {
+			if y + uh * 2 > f32(h) do break
+			hh := uh * 2 + 10
+			current := strings.contains(cp.path, s.id)
+			rounded_rect(list, x0, y, x1, y + hh - 4, 8, fade(CLAUDE_ORANGE, 0.2) if current else fade(cfg.fg, 0.11 if hover(x0, y, x1, y + hh - 4, mx, my) else 0.05))
+			draw_ui_text(list, x0 + cw * 0.8, y + 4, ui_truncate(s.title, x1 - x0 - cw * 1.6), strong)
+			draw_ui_text(list, x0 + cw * 0.8, y + 4 + uh, fmt.tprintf("%s · %s%s", ago(s.mtime), pretty_model(s.model) if s.model != "" else "", "  （表示中）" if current else ""), dim)
+			if !current do hit(x0, y, x1, y + hh - 4, .Resume, s.id)
+			y += hh
+		}
+	}
+}
+
+ago :: proc(t: time.Time) -> string {
+	d := time.duration_seconds(time.since(t))
+	switch {
+	case d < 60: return "たった今"
+	case d < 3600: return fmt.tprintf("%d分前", int(d / 60))
+	case d < 86400: return fmt.tprintf("%d時間前", int(d / 3600))
+	}
+	return fmt.tprintf("%d日前", int(d / 86400))
+}
+
+// Click in the panel. Choices are typed into Claude Code; commands that change the conversation
+// (/clear, /resume ...) are typed without Enter so the user confirms them.
+agent_panel_click :: proc(px, py: int) -> bool {
+	w, h: c.int
+	_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
+	if agent_panel_w() == 0 || f32(px) < f32(w) - f32(agent_panel_w()) || py < app.tabbar_h do return false
+	x, y := f32(px), f32(py)
+	for hh in cp.hits {
+		if x < hh.x0 || x >= hh.x1 || y < hh.y0 || y >= hh.y1 do continue
+		switch hh.act {
+		case .Page:
+			cp.page, cp.menu = hh.n, 0
+			if cp.page == 2 do cp.next_check, cp.sessions_at = 0, 0
+		case .Menu: cp.menu = 0 if cp.menu == hh.n else hh.n
+		case .Model: send(fmt.tprintf("/model %s\r", hh.arg)); cp.menu = 0; cp.next_check = app.now + 0.5
+		case .Effort: send(fmt.tprintf("/effort %s\r", hh.arg)); cp.menu = 0; cp.next_check = app.now + 0.5
+		case .Command: send(hh.arg)
+		case .Resume: send(fmt.tprintf("/resume %s", hh.arg))
+		}
+		break
+	}
+	app.redraw = true
+	return true
+}

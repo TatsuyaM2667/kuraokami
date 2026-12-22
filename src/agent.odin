@@ -205,9 +205,11 @@ agent_sidebar_visible :: proc() -> bool {
 	return cfg.agent_sidebar == "always" || app.agent_count > 0
 }
 
+sidebar_folded :: proc() -> bool {return app.agents_collapsed || panel_folds_sidebar()}
+
 agent_sidebar_w :: proc() -> int {
 	if !agent_sidebar_visible() do return 0
-	return SIDEBAR_RAIL_CELLS * fonts.cell_w if app.agents_collapsed else 30 * fonts.cell_w
+	return SIDEBAR_RAIL_CELLS * fonts.cell_w if sidebar_folded() else 30 * fonts.cell_w
 }
 
 // Per frame/wake: update states, tab dots, sidebar visibility and notifications.
@@ -231,6 +233,7 @@ agent_tick :: proc() -> i32 {
 		if prev == r.state do continue
 		t.agent.shown = r.state
 		app.redraw = true
+		if prev == .None && r.name == "claude" && cfg.agent_splash && cfg.animation do r.node.splash = app.now
 		if r.state == .Working do t.agent.work_since = app.now
 		seen := focused_win && r.tab == app.cur
 		// Same limit as other notifications: a program flipping OSC 7700 states must not spam the desktop.
@@ -251,6 +254,7 @@ agent_tick :: proc() -> i32 {
 		if agent_sidebar_visible() != was do layout()
 		app.redraw = true
 	}
+	agent_panel_tick()
 	ctl_check_waits(rows)
 	// A working agent animates its tab icon (an orbiting dot): two steps a second, not every frame.
 	if working && tabbar_visible() {app.redraw = true; return 500}
@@ -264,6 +268,7 @@ SIDEBAR_RAIL_CELLS :: 4
 agent_sidebar_header_h :: proc() -> f32 {return f32(fonts.ui_h) + 20}
 
 draw_agent_sidebar :: proc(w, h: int) {
+	folded := sidebar_folded()
 	sw := f32(agent_sidebar_w())
 	if sw <= 0 do return
 	top := f32(app.tabbar_h)
@@ -276,22 +281,22 @@ draw_agent_sidebar :: proc(w, h: int) {
 	mx, my := app.mouse_px.x, app.mouse_px.y
 	// Header: title + collapse button (expanded), or just the expand button (collapsed).
 	hh := agent_sidebar_header_h()
-	btn := "›" if app.agents_collapsed else "‹"
+	btn := "›" if folded else "‹"
 	bw := ui_text_width(btn)
-	bx := (sw - bw) / 2 if app.agents_collapsed else sw - cw - bw
-	on_btn := mx < sw && my >= top && my < top + hh && (app.agents_collapsed || mx >= bx - cw)
+	bx := (sw - bw) / 2 if folded else sw - cw - bw
+	on_btn := mx < sw && my >= top && my < top + hh && (folded || mx >= bx - cw)
 	if on_btn do rounded_rect(&ren.ov, bx - cw * 0.6, top + 6, bx + bw + cw * 0.6, top + hh - 4, 6, alpha(cfg.fg, 0.12))
 	draw_ui_text(&ren.ov, bx, top + 10, btn, alpha(cfg.fg, 0.9 if on_btn else 0.55))
-	if !app.agents_collapsed do draw_ui_text(&ren.ov, cw, top + 10, fmt.tprintf("エージェント  %d", len(rows)), alpha(cfg.fg, 0.6))
+	if !folded do draw_ui_text(&ren.ov, cw, top + 10, fmt.tprintf("エージェント  %d", len(rows)), alpha(cfg.fg, 0.6))
 	y := top + hh
 	clear(&app.agent_hits)
 	if len(rows) == 0 {
-		if !app.agents_collapsed do draw_ui_text(&ren.ov, cw, y, "実行中のエージェントはありません", alpha(cfg.fg, 0.4))
+		if !folded do draw_ui_text(&ren.ov, cw, y, "実行中のエージェントはありません", alpha(cfg.fg, 0.4))
 		return
 	}
 	tip: Maybe(Agent_Row)
 	tip_y: f32
-	row_h := uh * 2 + 14 if !app.agents_collapsed else uh * 1.6 + 10
+	row_h := uh * 2 + 14 if !folded else uh * 1.6 + 10
 	for r in rows {
 		if y + row_h > f32(h) do break
 		current := r.tab == app.cur && current_tab().focus == r.node
@@ -300,7 +305,7 @@ draw_agent_sidebar :: proc(w, h: int) {
 		dot := agent_color(r.state)
 		da := f32(1)
 		if r.state == .Working do da = 0.55 + 0.45 * f32(int(app.now) % 2) // pulses once a second
-		if app.agents_collapsed {
+		if folded {
 			// Icon: the agent's mark on a faint state-colored disc, with the state badge.
 			cr := uh * 0.62
 			cx, cy := sw / 2 - 1, y + (row_h - 4) / 2
