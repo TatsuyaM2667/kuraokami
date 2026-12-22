@@ -233,7 +233,9 @@ agent_tick :: proc() -> i32 {
 		if prev == r.state do continue
 		t.agent.shown = r.state
 		app.redraw = true
-		if prev == .None && r.name == "claude" && cfg.agent_splash && cfg.animation do r.node.splash = app.now
+		if kind, _ := agent_kind(r.name); prev == .None && kind in SPLASH_KINDS && cfg.agent_splash && cfg.animation {
+			r.node.splash, r.node.splash_kind = app.now, kind
+		}
 		if r.state == .Working do t.agent.work_since = app.now
 		seen := focused_win && r.tab == app.cur
 		// Same limit as other notifications: a program flipping OSC 7700 states must not spam the desktop.
@@ -256,6 +258,7 @@ agent_tick :: proc() -> i32 {
 	}
 	agent_panel_tick()
 	ctl_check_waits(rows)
+	if cp.loading do return 1
 	// A working agent animates its tab icon (an orbiting dot): two steps a second, not every frame.
 	if working && tabbar_visible() {app.redraw = true; return 500}
 	return 1000 if active > 0 || len(app.ctl_waits) > 0 else -1

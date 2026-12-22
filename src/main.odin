@@ -30,6 +30,7 @@ Node :: struct {
 	cur_change:     f64,
 	anim_init:      bool,
 	splash:         f64, // when the agent launch animation started (0: none)
+	splash_kind:    Agent_Kind,
 }
 
 Tab :: struct {

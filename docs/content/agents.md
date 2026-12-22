@@ -37,9 +37,9 @@ agent-notify = true
 agent-commands = claude, opencode, agy, antigravity, codex, gemini, aider, cursor-agent, goose, amp, crush, qwen, kimi
 ```
 
-## Claude Code の起動アニメーションと右パネル
+## 起動アニメーションと Claude Code の右パネル
 
-Claude Code がペインで起動すると、そのペインに**起動アニメーション**を重ねます（約 3.4 秒）。
+Claude Code・opencode・Antigravity がペインで起動すると、そのペインに**起動アニメーション**を重ねます（約 3.4 秒）。`claude -c` などで会話を再開したときも同じです。Claude Code では次のように進みます。
 
 1. オレンジの帯が左下から斜めに画面を横切り、暗い背景に切り替わる
 2. 中央に光の点が灯り、放射状のマークに開く（回りながら大きくなる）
@@ -47,7 +47,18 @@ Claude Code がペインで起動すると、そのペインに**起動アニメ
 4. 光の筋が外へ飛び散りながら消え、「こんばんは、名前」のあいさつが出る（時刻で「おはようございます」「こんにちは」に変わる）
 5. 全体がフェードして Claude Code の画面が見える
 
-アニメーション中もキー入力は Claude Code に届きます。何か打てばすぐに消えます。`animation = false` のときは出ません。
+opencode と Antigravity は、同じ流れで色と動きが変わります。
+
+| | opencode | Antigravity（`agy`） |
+|---|---|---|
+| 切り替わり | ピーチ色のブロックが左から順に反転する | 4 色の帯が下からせり上がる |
+| ロゴ | 四角い枠を一筆で描き、下半分が満ちる | 虹色のアーチが両足から伸び、浮かび上がる |
+| 名前 | ドット文字の「opencode」 | 「Antigravity」 |
+| 消え方 | ピクセルが散る | 4 色の粒子が昇る |
+
+ロゴは画像ではなく図形で描いた近似で、タブとサイドバーのアイコンにも同じものを使います。
+
+アニメーション中もキー入力はエージェントに届きます。何か打てばすぐに消えます。`animation = false` のときは出ません。
 
 フォーカスしているペインで Claude Code が動いている間は、ウィンドウの右に**パネル**が出ます。
 
@@ -58,7 +69,7 @@ Claude Code がペインで起動すると、そのペインに**起動アニメ
 | 履歴 | このフォルダの過去のセッション（最初の発言、時刻、モデル）。クリックすると `/resume <id>` が入力欄に入る |
 
 ```ini title="設定"
-agent-splash = true                # 起動アニメーション
+agent-splash = true                # 起動アニメーション（Claude Code・opencode・Antigravity）
 agent-splash-name =                # あいさつの名前（空なら $USER）
 agent-splash-font = Noto Serif, DejaVu Serif, serif
 agent-panel = true                 # 右パネル（Ctrl+Shift+G でサイドバーと一緒に隠れる）
@@ -76,6 +87,7 @@ agent-panel = true                 # 右パネル（Ctrl+Shift+G でサイドバ
 | Effort（ステータスラインを登録していれば、そのセッションの実際の値を優先）・最初の応答前のモデル | `~/.claude/settings.json`、`<作業フォルダ>/.claude/settings.json`、`settings.local.json`（後のものが優先） |
 
 - 記録ファイルは 1 秒に 1 回、**前回読んだ位置から後ろだけ**を読みます。長い会話でも毎秒すべてを読み直すことはありません
+- 再開した会話の記録は数百 MB になることがあります。最初の読み込みは **1 フレームに 1 MB ずつ**進めるので、その間も画面は止まりません（300 MB で約 3.5 秒。パネルの合計は読み終わるまで増えていきます）
 - 1 つの応答は、記録に何行かに分かれて同じ `id` と使用量で書かれます。合計を 2 重に数えないよう、同じ `id` の行は最後の 1 行だけを数えます
 - コンテキストは最後の応答の「入力 + キャッシュ読み込み + キャッシュ書き込み + 出力」です。上限は 200k、設定のモデル名に `[1m]` があるか 200k を超えたら 1M とみなします
 - `/clear` で新しい記録ファイルができると、そちらに切り替えます
@@ -89,7 +101,7 @@ agent-panel = true                 # 右パネル（Ctrl+Shift+G でサイドバ
 kuraokami claude-status --install
 ```
 
-`~/.claude/settings.json` に次の 1 行を足します（元のファイルは `settings.json.kuraokami-backup` に残し、他の行には触れません。すでに `statusLine` がある場合は何も変えずに止まります）。
+`~/.claude/settings.json` に次の 1 行を足します（元のファイルは `settings.json.kuraokami-backup` に残し、他の行には触れません。すでに別の `statusLine` がある場合は何も変えずに止まります。kuraokami のものが登録済みなら、そう表示して終わります）。
 
 ```json
 "statusLine": {"type": "command", "command": "/path/to/kuraokami claude-status"}

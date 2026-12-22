@@ -1,7 +1,7 @@
 package kuraokami
 
-// Claude Code, dressed up: a launch animation when it starts in a pane, and a panel on the right for
-// the focused Claude Code pane (model, effort, tokens, context, tasks, edited files, commands, past
+// AI agents, dressed up: a launch animation when Claude Code, opencode or Antigravity starts in a pane,
+// and a panel on the right for the focused Claude Code pane (model, effort, tokens, context, tasks, edited files, commands, past
 // sessions). Everything the panel shows comes from files Claude Code already writes:
 //   ~/.claude/projects/<cwd with non-alphanumerics as '-'>/<session>.jsonl   the transcript
 //   ~/.claude/settings.json, <cwd>/.claude/settings(.local).json            model / effortLevel
@@ -48,8 +48,38 @@ glow :: proc(list: ^[dynamic]Vertex, c: [2]f32, r: f32, col: [4]u8) {
 	}
 }
 
-// Wipe -> a spark that blooms into the burst -> "Claude Code" typed beside it -> streaks -> greeting -> fade.
+SPLASH_KINDS :: bit_set[Agent_Kind]{.Claude, .Opencode, .Antigravity}
+
+// The logo, drawn up to g (0..1).
+@(private = "file")
+splash_mark :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, c: [2]f32, r, g, a: f32) {
+	#partial switch kind {
+	case .Opencode: draw_opencode_frame(list, c, r * 0.8, g, a)
+	case .Antigravity: draw_antigravity_arch(list, c + {0, (1 - g) * r * 1.5}, r, g, a) // floats up as it grows
+	case: draw_claude_burst(list, c, r * g, (1 - g) * -90, a)
+	}
+}
+
+// "opencode" in square pixels, like its own banner: 4 x 7 per letter, one hex digit per row.
+OPENCODE_PIXELS := [8][7]u8 {
+	{0, 15, 9, 9, 9, 15, 0}, // o
+	{0, 15, 9, 9, 9, 15, 8}, // p
+	{0, 15, 9, 15, 8, 15, 0}, // e
+	{0, 15, 9, 9, 9, 9, 0}, // n
+	{0, 15, 8, 8, 8, 15, 0}, // c
+	{0, 15, 9, 9, 9, 15, 0}, // o
+	{1, 15, 9, 9, 9, 15, 0}, // d
+	{0, 15, 9, 15, 8, 15, 0}, // e
+}
+
+// Wipe -> the logo draws itself -> its name appears beside it -> particles -> greeting -> fade.
 draw_splash :: proc(n: ^Node) {
+	kind := n.splash_kind
+	title, accent := "Claude Code", u32(CLAUDE_ORANGE)
+	#partial switch kind {
+	case .Opencode: title, accent = "opencode", OPENCODE_PEACH
+	case .Antigravity: title, accent = "Antigravity", ANTIGRAVITY_BLUE
+	}
 	s := f32(app.now - n.splash)
 	r := n.rect
 	x0, y0, x1, y1 := f32(r.x), f32(r.y), f32(r.x + r.w), f32(r.y + r.h)
@@ -61,11 +91,22 @@ draw_splash :: proc(n: ^Node) {
 
 	out := 1 - ph(s, 3.0, 0.4) // the whole overlay fades at the end
 	bg := mix(cfg.bg, 0x000000, 0.35)
-	if s < 0.45 {
-		// Diagonal wipe from the lower left: an orange band leading, the dark backdrop behind it.
-		u := [2]f32{0.7071, -0.7071}
-		v := [2]f32{0.7071, 0.7071}
-		half := (x1 - x0 + y1 - y0) * 0.3536 // half the rectangle's extent along u
+	if s < 0.45 && kind == .Opencode {
+		// Blocks flip in from the left, each a little early or late: peach first, then the backdrop.
+		b := f32(fonts.cell_h) * 2
+		p := s / 0.45 * 1.5
+		for by, j := y0, 0; by < y1; by, j = by + b, j + 1 {
+			for bx, i := x0, 0; bx < x1; bx, i = bx + b, i + 1 {
+				q := p - (bx - x0) / (x1 - x0) - f32((i * 7 + j * 13) % 10) * 0.03
+				if q > 0 do quad(list, bx, by, min(bx + b, x1), min(by + b, y1), rgba(accent if q < 0.12 else bg))
+			}
+		}
+	} else if s < 0.45 {
+		// A colored band leads, the dark backdrop follows: diagonally from the lower left, or straight up.
+		u := [2]f32{0, -1} if kind == .Antigravity else [2]f32{0.7071, -0.7071}
+		v := [2]f32{-u.y, u.x}
+		half := (abs(u.x) * (x1 - x0) + abs(u.y) * (y1 - y0)) / 2 // the rectangle's extent along u
+		wide := (x1 - x0 + y1 - y0) / 2
 		band := half * 0.5
 		f := -half + ph(s, 0, 0.45) * (2 * half + band)
 		strip :: proc(list: ^[dynamic]Vertex, c, u, v: [2]f32, p0, p1, l: f32, col: [4]u8) {
@@ -73,37 +114,50 @@ draw_splash :: proc(n: ^Node) {
 			tri(list, c + u * p0 - v * l, c + u * p1 - v * l, c + u * p1 + v * l, col)
 			tri(list, c + u * p0 - v * l, c + u * p1 + v * l, c + u * p0 + v * l, col)
 		}
-		strip(list, c, u, v, -half - 1, f - band, 2 * half, rgba(bg))
-		strip(list, c, u, v, f - band, f, 2 * half, rgba(CLAUDE_ORANGE))
+		strip(list, c, u, v, -half - 1, f - band, wide, rgba(bg))
+		if kind == .Antigravity {
+			for k in 0 ..< 4 do strip(list, c, u, v, f - band * f32(k + 1) / 4, f - band * f32(k) / 4, wide, rgba(antigravity_color(f32(k) / 3)))
+		} else do strip(list, c, u, v, f - band, f, wide, rgba(accent))
 	} else do quad(list, x0, y0, x1, y1, fade(bg, out))
 
-	// Layout of the burst + title.
-	title := "Claude Code"
+	// Layout of the logo + title.
 	R := f32(fonts.title_h) * 0.5
 	gap := R * 0.6
-	tw := face_text_width(fonts.title_face, title)
+	px := max(f32(int(R * 2 / 9)), 2) // opencode's title pixel
+	tw := px * (5 * 8 - 1) if kind == .Opencode else face_text_width(fonts.title_face, title)
 	total := 2 * R + gap + tw
 	lx_end := c.x - total / 2 + R
 	lx := c.x + (lx_end - c.x) * ph(s, 1.05, 0.55)
-	gone := 1 - ph(s, 2.1, 0.35) // burst and title fade before the greeting
+	gone := 1 - ph(s, 2.1, 0.35) // logo and title fade before the greeting
 
-	// Glow around the burst. The GPU interpolates the alpha, so it stays orange even when faint
-	// (stacked faint discs round to pure red in an 8-bit framebuffer).
+	// Glow around the logo. The GPU interpolates the alpha, so it keeps its hue even when faint
+	// (stacked faint discs round to a pure primary in an 8-bit framebuffer).
 	if s > 0.35 {
 		ga := ph(s, 0.35, 0.5) * (1 - 0.6 * ph(s, 2.1, 0.5)) * out
 		gr := min(x1 - x0, y1 - y0) * 0.45
-		glow(list, {lx, c.y}, gr, fade(CLAUDE_ORANGE, 0.12 * ga))
-		glow(list, {lx, c.y}, gr * 0.55, fade(CLAUDE_ORANGE, 0.12 * ga))
+		glow(list, {lx, c.y}, gr, fade(accent, 0.12 * ga))
+		glow(list, {lx, c.y}, gr * 0.55, fade(accent, 0.12 * ga))
 	}
-	if s > 0.35 && s < 0.8 do disc(list, {lx, c.y}, 3 * ph(s, 0.35, 0.2) * (1 - ph(s, 0.6, 0.2)) + 0.5, fade(0xFFE8DC, out))
-	if g := ph(s, 0.6, 0.5); g > 0 && gone > 0 do draw_claude_burst(list, {lx, c.y}, R * g, (1 - g) * -90, gone * out)
+	if kind == .Claude && s > 0.35 && s < 0.8 do disc(list, {lx, c.y}, 3 * ph(s, 0.35, 0.2) * (1 - ph(s, 0.6, 0.2)) + 0.5, fade(0xFFE8DC, out))
+	// The other logos are strokes, not a bloom: they start earlier and take their time.
+	g := ph(s, 0.6, 0.5) if kind == .Claude else ph(s, 0.4, 0.8)
+	if g > 0 && gone > 0 do splash_mark(list, kind, {lx, c.y}, R, g, gone * out)
 
 	// Title, revealed letter by letter (the next letter fades in).
 	if s > 1.25 && gone > 0 {
 		shown := clamp((s - 1.25) / 0.55, 0, 1) * f32(len(title))
-		x := lx + R + gap // follows the burst, so they never overlap
+		x := lx + R + gap // follows the logo, so they never overlap
 		base := c.y - f32(fonts.title_h) / 2 + f32(fonts.title_ascent)
-		for ch, i in title {
+		if kind == .Opencode {
+			for letter, i in OPENCODE_PIXELS {
+				a := clamp(shown - f32(i), 0, 1)
+				ink := fade(mix(cfg.fg, bg, 0.45) if i < 4 else mix(cfg.fg, 0xFFFFFF, 0.3), a * gone * out) // "open" dim, "code" bright
+				for bits, j in letter do for k in 0 ..< 4 do if a > 0 && bits & (8 >> uint(k)) != 0 {
+					qx, qy := x + px * f32(i * 5 + k), c.y + px * (f32(j) - 3.5)
+					quad(list, qx, qy, qx + px, qy + px, ink)
+				}
+			}
+		} else do for ch, i in title {
 			a := clamp(shown - f32(i), 0, 1)
 			g := face_glyph(fonts.title_face, ch)
 			if a > 0 do glyph_at(list, g, x, base, fade(mix(cfg.fg, 0xFFFFFF, 0.3), a * gone * out))
@@ -111,14 +165,25 @@ draw_splash :: proc(n: ^Node) {
 		}
 	}
 
-	// Streaks flying outward as the title goes.
+	// As the title goes: streaks fly outward, pixels scatter, or sparks rise.
 	if s > 2.1 && s < 2.8 {
 		q := (s - 2.1) / 0.7
 		far := min(x1 - x0, y1 - y0) * 0.6
 		for k in 0 ..< 14 {
 			deg := f32(k) * 25.7 + f32(k * k % 7) * 9
 			d := R * 1.2 + q * far * (0.6 + 0.06 * f32(k % 7))
-			seg(list, polar(c, d, deg), polar(c, d + far * 0.12, deg), 1.5, fade(mix(CLAUDE_ORANGE, 0xFFFFFF, 0.4), (1 - q) * 0.8))
+			#partial switch kind {
+			case .Opencode:
+				p := polar(c, d, deg)
+				p = {f32(int(p.x / px)) * px, f32(int(p.y / px)) * px} // stays on the pixel grid
+				quad(list, p.x, p.y, p.x + px, p.y + px, fade(accent if k % 2 == 0 else cfg.fg, (1 - q) * 0.8))
+			case .Antigravity:
+				t := f32(k) / 13
+				p := [2]f32{c.x + (t - 0.5) * total * 1.2, c.y + R - q * far * (0.5 + 0.1 * f32(k * 5 % 7))}
+				seg(list, p, p + {0, far * 0.06}, 2.5, fade(antigravity_color(t), (1 - q) * 0.9))
+			case:
+				seg(list, polar(c, d, deg), polar(c, d + far * 0.12, deg), 1.5, fade(mix(accent, 0xFFFFFF, 0.4), (1 - q) * 0.8))
+			}
 		}
 	}
 
@@ -131,10 +196,10 @@ draw_splash :: proc(n: ^Node) {
 		nw := ui_text_width(name)
 		x := c.x - (mr * 2 + uh * 0.5 + gw + nw) / 2
 		y := c.y - uh / 2 + (1 - a) * 10
-		draw_claude_burst(list, {x + mr, y + uh / 2}, mr, 0, a)
+		splash_mark(list, kind, {x + mr, y + uh / 2}, mr, 1, a)
 		x += mr * 2 + uh * 0.5
 		x += draw_ui_text(list, x, y, greet, fade(cfg.fg, a))
-		draw_ui_text(list, x, y, name, fade(CLAUDE_ORANGE, a))
+		draw_ui_text(list, x, y, name, fade(accent, a))
 	}
 }
 
@@ -177,6 +242,7 @@ Claude_Panel :: struct {
 	since:          time.Time, // when that Claude Code started (older transcripts are other sessions)
 	path:           string, // transcript being followed
 	offset:         i64,
+	loading:        bool, // more of the transcript is waiting: keep reading, a piece per frame
 	model:          string, // model of the latest answer
 	last_id:        string,
 	last, sum:      [4]i64, // input, cache read, cache write, output
@@ -248,9 +314,14 @@ agent_panel_tick :: proc() {
 		cp.files = make([dynamic]string, al())
 		layout()
 	}
-	if t == nil || app.now < cp.next_check do return
-	cp.next_check = app.now + 1
-	panel_refresh()
+	if t == nil do return
+	if cp.loading {
+		panel_read()
+	} else {
+		if app.now < cp.next_check do return
+		cp.next_check = app.now + 1
+		panel_refresh()
+	}
 	app.redraw = true
 }
 
@@ -316,6 +387,7 @@ panel_refresh :: proc() {
 	// The session of this Claude Code: the newest transcript written since it started (/clear starts a new one).
 	if len(ts) > 0 && time.diff(cp.since, ts[0].modification_time) >= 0 && ts[0].fullpath != cp.path {
 		cp.path = strings.clone(ts[0].fullpath, al())
+		cp.loading = false
 		cp.offset, cp.model, cp.last_id, cp.last, cp.sum = 0, "", "", {}, {}
 		clear(&cp.todos)
 		clear(&cp.files)
@@ -326,6 +398,15 @@ panel_refresh :: proc() {
 	cp.status.effort = "" // temp memory
 	keep(&cp.set_model, model)
 	keep(&cp.set_effort, effort)
+	panel_read()
+}
+
+// `claude -c` resumes transcripts of hundreds of MB: read a piece per frame so the UI (and the launch
+// animation) keeps moving.
+PANEL_CHUNK :: 1 << 20
+
+panel_read :: proc() {
+	cp.loading = false
 	if cp.path == "" do return
 	f, err := os.open(cp.path)
 	if err != nil do return
@@ -333,17 +414,23 @@ panel_refresh :: proc() {
 	size, _ := os.file_size(f)
 	if size < cp.offset do cp.offset = 0
 	if size == cp.offset do return
-	buf := make([]u8, min(size - cp.offset, 64 << 20), context.temp_allocator)
-	n, _ := os.read_at(f, buf, cp.offset)
-	data := string(buf[:n])
-	end := strings.last_index_byte(data, '\n')
-	if end < 0 do return // wait for the line to be complete
+	data: string
+	end := -1
+	for want := i64(PANEL_CHUNK); end < 0; want *= 2 { 	// a line can be longer than a piece
+		buf := make([]u8, min(size - cp.offset, want), context.temp_allocator)
+		n, _ := os.read_at(f, buf, cp.offset)
+		data = string(buf[:n])
+		end = strings.last_index_byte(data, '\n')
+		if end < 0 && (i64(n) < want || want >= 64 << 20) do return // wait for the line to be complete
+	}
 	rest := data[:end + 1]
 	for line in strings.split_lines_iterator(&rest) do if len(line) > 0 do panel_line(line)
 	cp.offset += i64(end + 1)
+	cp.loading = size - cp.offset >= PANEL_CHUNK
 }
 
 panel_line :: proc(line: string) {
+	if !strings.contains(line, `"type":"assistant"`) do return // most bytes are tool results: skip them unparsed
 	v, err := json.parse_string(line, allocator = context.temp_allocator)
 	if err != nil do return
 	o, ok := v.(json.Object)
@@ -875,6 +962,10 @@ claude_status_install :: proc() -> int {
 		fmt.eprintfln("kuraokami: %s is not a JSON object; add the statusLine by hand:", path)
 		fmt.eprintln(`  "statusLine": {"type": "command", "command": "kuraokami claude-status"}`)
 		return 1
+	}
+	if sl, sok := o["statusLine"].(json.Object); sok && strings.contains(jstr(sl, "command"), "claude-status") {
+		fmt.printfln("%s already uses kuraokami's statusLine; nothing to do.", path)
+		return 0
 	}
 	if "statusLine" in o {
 		fmt.eprintfln("kuraokami: %s already has a statusLine; it was left as it is.", path)
