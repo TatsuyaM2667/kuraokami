@@ -38,6 +38,16 @@ draw_splashes :: proc() {
 	}, nil)
 }
 
+// A disc that fades from col at the center to transparent at the rim.
+@(private = "file")
+glow :: proc(list: ^[dynamic]Vertex, c: [2]f32, r: f32, col: [4]u8) {
+	rim := [4]u8{col.r, col.g, col.b, 0}
+	for k in 0 ..< 48 {
+		a, b := polar(c, r, f32(k) * 7.5), polar(c, r, f32(k + 1) * 7.5)
+		append(list, Vertex{c.x, c.y, 0, 0, col, 0}, Vertex{a.x, a.y, 0, 0, rim, 0}, Vertex{b.x, b.y, 0, 0, rim, 0})
+	}
+}
+
 // Wipe -> a spark that blooms into the burst -> "Claude Code" typed beside it -> streaks -> greeting -> fade.
 draw_splash :: proc(n: ^Node) {
 	s := f32(app.now - n.splash)
@@ -77,19 +87,21 @@ draw_splash :: proc(n: ^Node) {
 	lx := c.x + (lx_end - c.x) * ph(s, 1.05, 0.55)
 	gone := 1 - ph(s, 2.1, 0.35) // burst and title fade before the greeting
 
-	// Glow: stacked translucent discs make a soft radial gradient around the burst.
+	// Glow around the burst. The GPU interpolates the alpha, so it stays orange even when faint
+	// (stacked faint discs round to pure red in an 8-bit framebuffer).
 	if s > 0.35 {
 		ga := ph(s, 0.35, 0.5) * (1 - 0.6 * ph(s, 2.1, 0.5)) * out
 		gr := min(x1 - x0, y1 - y0) * 0.45
-		for k in 1 ..= 24 do disc(list, {lx, c.y}, gr * f32(k) / 24, fade(CLAUDE_ORANGE, 0.011 * ga))
+		glow(list, {lx, c.y}, gr, fade(CLAUDE_ORANGE, 0.12 * ga))
+		glow(list, {lx, c.y}, gr * 0.55, fade(CLAUDE_ORANGE, 0.12 * ga))
 	}
 	if s > 0.35 && s < 0.8 do disc(list, {lx, c.y}, 3 * ph(s, 0.35, 0.2) * (1 - ph(s, 0.6, 0.2)) + 0.5, fade(0xFFE8DC, out))
 	if g := ph(s, 0.6, 0.5); g > 0 && gone > 0 do draw_claude_burst(list, {lx, c.y}, R * g, (1 - g) * -90, gone * out)
 
 	// Title, revealed letter by letter (the next letter fades in).
-	if s > 1.1 && gone > 0 {
-		shown := clamp((s - 1.1) / 0.6, 0, 1) * f32(len(title))
-		x := lx_end + R + gap
+	if s > 1.25 && gone > 0 {
+		shown := clamp((s - 1.25) / 0.55, 0, 1) * f32(len(title))
+		x := lx + R + gap // follows the burst, so they never overlap
 		base := c.y - f32(fonts.title_h) / 2 + f32(fonts.title_ascent)
 		for ch, i in title {
 			a := clamp(shown - f32(i), 0, 1)
@@ -183,6 +195,8 @@ Claude_Panel :: struct {
 	max_scroll:     f32,
 	view_top:       f32,
 	status:         Claude_Status, // from `kuraokami claude-status`
+	status_on:      bool, // that command is registered in Claude Code's settings
+	sess_arena:     virtual.Arena, // sessions; reloaded as a whole
 }
 
 cp: Claude_Panel
@@ -226,8 +240,8 @@ agent_panel_tick :: proc() {
 		page := cp.page
 		hits := cp.hits
 		clear(&hits)
-		arena := cp.arena
-		cp = {arena = arena, hits = hits, page = page, term = t}
+		arena, sess_arena := cp.arena, cp.sess_arena
+		cp = {arena = arena, sess_arena = sess_arena, hits = hits, page = page, term = t}
 		cp.cwd = strings.clone(cwd, al())
 		cp.since = time.time_add(time.now(), -time.Duration(age * f64(time.Second)) - 5 * time.Second)
 		cp.todos = make([dynamic]Todo, al())
@@ -265,16 +279,21 @@ jnum :: proc(o: json.Object, k: string) -> i64 {
 }
 
 @(private = "file")
-read_settings :: proc(path: string) {
+read_settings :: proc(path: string, model, effort: ^string) {
 	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
 	if err != nil do return
 	v, jerr := json.parse_string(string(data), allocator = context.temp_allocator)
 	if jerr != nil do return
 	o, ok := v.(json.Object)
 	if !ok do return
-	if m := jstr(o, "model"); m != "" do cp.set_model = strings.clone(m, al())
-	if e := jstr(o, "effortLevel"); e != "" do cp.set_effort = strings.clone(e, al())
+	if m := jstr(o, "model"); m != "" do model^ = m
+	if e := jstr(o, "effortLevel"); e != "" do effort^ = e
+	if sl, sok := o["statusLine"].(json.Object); sok do cp.status_on = strings.contains(jstr(sl, "command"), "claude-status")
 }
+
+// Copy into the arena only when the value changed (this runs every second).
+@(private = "file")
+keep :: proc(dst: ^string, v: string) {if dst^ != v do dst^ = strings.clone(v, al())}
 
 // Transcripts (*.jsonl) of the project, newest first.
 @(private = "file")
@@ -288,9 +307,11 @@ transcripts :: proc() -> []os.File_Info {
 }
 
 panel_refresh :: proc() {
-	read_settings(fmt.tprintf("%s/settings.json", claude_home()))
-	read_settings(fmt.tprintf("%s/.claude/settings.json", cp.cwd))
-	read_settings(fmt.tprintf("%s/.claude/settings.local.json", cp.cwd))
+	model, effort: string
+	cp.status_on = false
+	read_settings(fmt.tprintf("%s/settings.json", claude_home()), &model, &effort)
+	read_settings(fmt.tprintf("%s/.claude/settings.json", cp.cwd), &model, &effort)
+	read_settings(fmt.tprintf("%s/.claude/settings.local.json", cp.cwd), &model, &effort)
 	ts := transcripts()
 	// The session of this Claude Code: the newest transcript written since it started (/clear starts a new one).
 	if len(ts) > 0 && time.diff(cp.since, ts[0].modification_time) >= 0 && ts[0].fullpath != cp.path {
@@ -301,6 +322,10 @@ panel_refresh :: proc() {
 	}
 	if cp.page == 2 && app.now - cp.sessions_at > 5 do load_sessions(ts)
 	read_status()
+	if cp.status.effort != "" do effort = cp.status.effort // what the session really uses
+	cp.status.effort = "" // temp memory
+	keep(&cp.set_model, model)
+	keep(&cp.set_effort, effort)
 	if cp.path == "" do return
 	f, err := os.open(cp.path)
 	if err != nil do return
@@ -369,17 +394,21 @@ panel_line :: proc(line: string) {
 @(private = "file")
 load_sessions :: proc(ts: []os.File_Info) {
 	cp.sessions_at = app.now
-	out := make([dynamic]Claude_Session, al())
+	clear(&cp.hits) // they point at the old ids
+	virtual.arena_free_all(&cp.sess_arena)
+	al := virtual.arena_allocator(&cp.sess_arena)
+	buf := make([]u8, 512 << 10, context.temp_allocator) // hooks and attachments can push the first answer far down
+	out := make([dynamic]Claude_Session, al)
 	for fi in ts[:min(len(ts), 15)] {
 		f, err := os.open(fi.fullpath)
 		if err != nil do continue
-		buf: [65536]u8
-		n, _ := os.read(f, buf[:])
+		n, _ := os.read(f, buf)
 		os.close(f)
 		data := string(buf[:n])
-		sess := Claude_Session{id = strings.clone(strings.trim_suffix(fi.name, ".jsonl"), al()), mtime = fi.modification_time}
+		sess := Claude_Session{id = strings.clone(strings.trim_suffix(fi.name, ".jsonl"), al), mtime = fi.modification_time}
 		for line in strings.split_lines_iterator(&data) {
 			if sess.title != "" && sess.model != "" do break
+			if !strings.contains(line, `"type":"user"`) && !strings.contains(line, `"type":"assistant"`) do continue
 			v, jerr := json.parse_string(line, allocator = context.temp_allocator)
 			if jerr != nil do continue
 			o, _ := v.(json.Object)
@@ -389,10 +418,10 @@ load_sessions :: proc(ts: []os.File_Info) {
 				t := strings.trim_space(jstr(msg, "content"))
 				if sess.title == "" && t != "" && !strings.has_prefix(t, "<") && !strings.has_prefix(t, "Caveat:") {
 					if i := strings.index_byte(t, '\n'); i >= 0 do t = t[:i]
-					sess.title = strings.clone(t[:min(len(t), 200)], al())
+					sess.title = strings.clone(t[:min(len(t), 200)], al)
 				}
 			case "assistant":
-				if m := jstr(msg, "model"); sess.model == "" && m != "" && m != "<synthetic>" do sess.model = strings.clone(m, al())
+				if m := jstr(msg, "model"); sess.model == "" && m != "" && m != "<synthetic>" do sess.model = strings.clone(m, al)
 			}
 		}
 		if sess.title == "" do sess.title = "（無題）"
@@ -577,10 +606,10 @@ draw_agent_panel :: proc(w, h: int) {
 		y += uh + 6
 		st := cp.status
 		if !st.five.ok && !st.week.ok && !st.spend.ok {
-			msg := "最初の応答の後に表示されます" if st.ok else "表示するには端末で次を実行:"
+			msg := "最初の応答の後に表示されます" if st.ok || cp.status_on else "表示するには端末で次を実行:"
 			draw_ui_text(list, x0 + cw * 0.8, y, msg, fade(cfg.fg, 0.4))
 			y += uh + 4
-			if !st.ok {
+			if !st.ok && !cp.status_on {
 				draw_ui_text(list, x0 + cw * 0.8, y, "kuraokami claude-status --install", fade(CLAUDE_ORANGE, 0.9))
 				y += uh + 4
 			}
@@ -671,7 +700,7 @@ draw_agent_panel :: proc(w, h: int) {
 			current := strings.contains(cp.path, s.id)
 			rounded_rect(list, x0, y, x1, y + hh - 4, 8, fade(CLAUDE_ORANGE, 0.2) if current else fade(cfg.fg, 0.11 if hover(x0, y, x1, y + hh - 4, mx, my) else 0.05))
 			draw_ui_text(list, x0 + cw * 0.8, y + 4, ui_truncate(s.title, x1 - x0 - cw * 1.6), strong)
-			draw_ui_text(list, x0 + cw * 0.8, y + 4 + uh, fmt.tprintf("%s · %s%s", ago(s.mtime), pretty_model(s.model) if s.model != "" else "", "  （表示中）" if current else ""), dim)
+			draw_ui_text(list, x0 + cw * 0.8, y + 4 + uh, fmt.tprintf("%s%s%s", ago(s.mtime), fmt.tprintf(" · %s", pretty_model(s.model)) if s.model != "" else "", "  （表示中）" if current else ""), dim)
 			if !current do hit(x0, y, x1, y + hh - 4, .Resume, s.id)
 			y += hh
 		}
@@ -879,7 +908,6 @@ read_status :: proc() {
 	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/%s.json", claude_status_dir(), id), context.temp_allocator)
 	if err != nil || len(data) > 4 << 20 do return
 	cp.status, _ = parse_claude_status(string(data))
-	cp.status.effort = ""
 }
 
 // "14:30" today, "12/27 10:00" otherwise.
