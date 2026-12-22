@@ -41,6 +41,8 @@ Fonts :: struct {
 	ui_ascent, ui_h:        int,
 	title_face:             int, // large serif for the agent launch animation; -1 if none
 	title_ascent, title_h:  int,
+	greet_face:             int, // large face with Japanese for the greeting; 0 until first used, -1 if none
+	greet_ascent, greet_h:  int,
 }
 
 Vertex :: struct {
@@ -87,6 +89,7 @@ fonts_load :: proc(px: int) {
 	clear(&fonts.faces)
 	clear(&fonts.paths)
 	clear(&fonts.fb_cache)
+	fonts.greet_face = 0
 	fonts.px = px
 	for i in 0 ..< 4 {
 		path := find_family_list(cfg.font_family, i & 1 != 0, i & 2 != 0)
@@ -187,7 +190,7 @@ face_for :: proc(cp: rune, style: int) -> int {
 	}
 	if idx, ok := fonts.fb_cache[cp]; ok do return idx
 	if !emoji do for i in 4 ..< len(fonts.faces) {
-		if i == fonts.ui_face do continue // different pixel size: never a terminal fallback
+		if i == fonts.ui_face || i == fonts.title_face || i == fonts.greet_face do continue // different pixel size: never a terminal fallback
 		if kf_has(fonts.faces[i], u32(cp)) != 0 {fonts.fb_cache[cp] = i; return i}
 	}
 	path := find_font("emoji" if emoji else "", false, false, u32(cp))
@@ -1233,6 +1236,23 @@ face_glyph :: proc(face: int, r: rune) -> Glyph {
 	if face >= 0 && kf_has(fonts.faces[face], u32(r)) != 0 do return get_glyph(face, kf_glyph_index(fonts.faces[face], u32(r)))
 	g, _ := ui_glyph(r)
 	return g
+}
+
+// Opened on first use, so agents that are never started cost nothing at launch.
+open_greet_face :: proc() {
+	if fonts.greet_face != 0 do return
+	fonts.greet_face = -1
+	path := find_font("serif", false, false, u32('お'), mono = false)
+	if path == "" do return
+	defer delete(path)
+	f := kf_open(strings.clone_to_cstring(path, context.temp_allocator), c.int(f32(fonts.px) * 1.9 + 0.5))
+	if f == nil do return
+	append(&fonts.faces, f)
+	append(&fonts.paths, "")
+	fonts.greet_face = len(fonts.faces) - 1
+	adv, asc, desc, h: c.int
+	kf_metrics(f, &adv, &asc, &desc, &h)
+	fonts.greet_ascent, fonts.greet_h = int(asc), int(h)
 }
 
 face_text_width :: proc(face: int, s: string) -> f32 {

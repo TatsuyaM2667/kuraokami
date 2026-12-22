@@ -251,16 +251,23 @@ draw_splash :: proc(n: ^Node) {
 	// Greeting.
 	if a := ph(s, 2.45, 0.45) * out; a > 0 {
 		greet, name := splash_greeting()
-		uh := f32(fonts.ui_h)
-		mr := uh * 0.4
-		gw := ui_text_width(greet)
-		nw := ui_text_width(name)
-		x := c.x - (mr * 2 + uh * 0.5 + gw + nw) / 2
-		y := c.y - uh / 2 + (1 - a) * 10
-		splash_mark(list, kind, {x + mr, y + uh / 2}, mr, 1, a)
-		x += mr * 2 + uh * 0.5
-		x += draw_ui_text(list, x, y, greet, fade(cfg.fg, a))
-		draw_ui_text(list, x, y, name, fade(accent_ink, a))
+		open_greet_face()
+		face, asc, h := fonts.greet_face, f32(fonts.greet_ascent), f32(fonts.greet_h)
+		width :: proc(face: int, h: f32, greet, name: string) -> f32 {return h * 1.2 + face_text_width(face, greet) + face_text_width(face, name)}
+		w := width(face, h, greet, name)
+		if face < 0 || w > (x1 - x0) * 0.95 { 	// no such font, or a narrow pane: the small UI font
+			face, asc, h = fonts.ui_face, f32(fonts.ui_ascent), f32(fonts.ui_h)
+			w = width(face, h, greet, name)
+		}
+		x := c.x - w / 2
+		y := c.y - h / 2 + (1 - a) * h * 0.5
+		splash_mark(list, kind, {x + h * 0.4, y + h / 2}, h * 0.4, 1, a)
+		x += h * 1.2
+		for part, i in ([2]string{greet, name}) do for r in part {
+			g := face_glyph(face, r)
+			glyph_at(list, g, x, y + asc, fade(accent_ink if i == 1 else cfg.fg, a))
+			x += g.adv
+		}
 	}
 }
 
