@@ -36,7 +36,12 @@ install_shell_integration :: proc() {
 	for f in files {
 		path := fmt.tprintf("%s/%s", dir, f[0])
 		if old, err := os.read_entire_file_from_path(path, context.temp_allocator); err == nil && string(old) == f[1] do continue
-		if os.write_entire_file(path, transmute([]u8)f[1]) != nil do return
+		// Rename into place: a shell of another window starting right now must not read half a script.
+		tmp := fmt.tprintf("%s.%d", path, os.get_pid())
+		if os.write_entire_file(tmp, transmute([]u8)f[1]) != nil || os.rename(tmp, path) != nil {
+			_ = os.remove(tmp)
+			return
+		}
 	}
 	integration_ready = true
 }

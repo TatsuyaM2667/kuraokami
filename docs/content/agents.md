@@ -69,7 +69,7 @@ Claude Code・Codex・Gemini・opencode・Antigravity がペインで起動す�
 
 アニメーション中もキー入力はエージェントに届きます。何か打てばすぐに消えます。`animation = false` のときは出ません。
 
-フォーカスしているペインで Claude Code・opencode・Antigravity（`agy`）のどれかが動いている間は、ウィンドウの右に**パネル**が出ます。
+フォーカスしているペインで Claude Code・Codex・Gemini CLI・opencode・Antigravity（`agy`）のどれかが動いている間は、ウィンドウの右に**パネル**が出ます。
 
 | ページ | 内容 |
 |---|---|
@@ -108,6 +108,26 @@ kuraokami agy-status --install
 ```
 
 `~/.gemini/antigravity-cli/settings.json` に `statusLine` を足します（元のファイルは `settings.json.kuraokami-backup` に残し、すでに別の `statusLine` があれば何も変えません）。受け取った JSON は、メールアドレスを除いてペインごとに `~/.cache/kuraokami/claude-status/agy-<ウィンドウ>-<ペイン>.json`（`0600`）に保存します。
+
+### Codex と Gemini CLI のパネル
+
+登録や設定はいりません。どちらも、CLI がもともと書いているファイルを読むだけです（Codex 0.179 と Gemini CLI 0.74 で確認）。
+
+| | Codex | Gemini CLI |
+|---|---|---|
+| モデル | アカウントの一覧から切り替え（`codex debug models` の結果。「その他…」で `/model` の画面） | 一覧から切り替え（`/model set <名前>`。「その他…」で `/model` の画面） |
+| Effort | そのモデルが持つ段階から切り替え（`ultra` などの独自の段階も出る） | なし（Gemini CLI に段階の設定がない） |
+| トークン | 入力・キャッシュ・出力・コンテキスト | 入力・キャッシュ・出力（思考を含む）・コンテキスト |
+| プランの使用量 | 枠ごとの使用率とリセットの時刻 | なし（記録にない） |
+| タスク | あり（`update_plan` の計画） | 記録に `write_todos` があれば出る |
+| 編集したファイル | あり | あり |
+| 履歴 | クリックで `/resume <ID>` が入力欄に入る | クリックで `/resume` の一覧が開く（外から ID を指定する方法がない） |
+
+モデルと Effort の切り替えは、Codex では今のセッションだけに効きます。
+
+**Codex** のセッションは `~/.codex/state_<版>.sqlite`（`CODEX_HOME` があればその下）を**読み取り専用**で開いて、作業フォルダと時刻から探します。`libsqlite3` が必要で、なければパネルの値は空のままです。中身は、そこに書かれている記録ファイル（`~/.codex/sessions/…/rollout-….jsonl`）を、Claude Code と同じように前回の続きから読みます。コンテキストの上限と、プランの使用率（`rate_limits`）も同じ記録にあります。
+
+**Gemini CLI** は `~/.gemini/projects.json` で作業フォルダの名前を調べ、`~/.gemini/tmp/<名前>/chats/*.jsonl` のうち起動後に書かれた最新のものを読みます。`projects.json` を使わない古い版の記録は読みません。モデルの一覧を出すコマンドがないため、パネルの一覧は 0.74 の候補を書き写したものです。コンテキストの上限も記録にないので、`gemini-` で始まるモデルは 1,048,576 とみなします。
 
 ### Claude Code のデータの出どころ
 

@@ -404,7 +404,7 @@ agent_panel_tick :: proc() {
 		cp.typing = cp.typing[1:]
 		cp.typing_at = app.now + 0.6
 	}
-	if cp.loading && cp.kind == .Claude {
+	if cp.loading && cp.kind != .Opencode {
 		panel_read()
 	} else {
 		if app.now < cp.next_check && !cp.loading do return
@@ -456,15 +456,25 @@ read_settings :: proc(path: string, id: string, model, effort: ^string) {
 // Copy into the arena only when the value changed (this runs every second).
 keep :: proc(dst: ^string, v: string) {if dst^ != v do dst^ = strings.clone(v, al())}
 
-// Transcripts (*.jsonl) of the project, newest first.
-@(private = "file")
-transcripts :: proc() -> []os.File_Info {
-	fis, err := os.read_all_directory_by_path(claude_project_dir(cp.cwd), context.temp_allocator)
+// Transcripts (*.jsonl) of a folder, newest first.
+jsonl_files :: proc(dir: string) -> []os.File_Info {
+	fis, err := os.read_all_directory_by_path(dir, context.temp_allocator)
 	if err != nil do return nil
 	out := make([dynamic]os.File_Info, context.temp_allocator)
 	for fi in fis do if fi.type == .Regular && strings.has_suffix(fi.name, ".jsonl") do append(&out, fi)
 	slice.sort_by(out[:], proc(a, b: os.File_Info) -> bool {return time.diff(a.modification_time, b.modification_time) < 0})
 	return out[:]
+}
+
+// Read this session file from now on.
+panel_follow :: proc(path: string) {
+	if path == cp.path do return
+	cp.path = strings.clone(path, al())
+	cp.loading = false
+	cp.offset, cp.last_id, cp.last, cp.sum = 0, "", {}, {}
+	cp.status.ctx_size, cp.status.quota = 0, nil
+	clear(&cp.todos)
+	clear(&cp.files)
 }
 
 panel_refresh :: proc() {
@@ -475,6 +485,12 @@ panel_refresh :: proc() {
 	case .Antigravity:
 		agy_refresh()
 		return
+	case .Codex:
+		codex_refresh()
+		return
+	case .Gemini:
+		gemini_refresh()
+		return
 	}
 	model, effort: string
 	cp.status_on = false
@@ -482,14 +498,11 @@ panel_refresh :: proc() {
 	read_settings(fmt.tprintf("%s/settings.json", claude_home()), id, &model, &effort)
 	read_settings(fmt.tprintf("%s/.claude/settings.json", cp.cwd), id, &model, &effort)
 	read_settings(fmt.tprintf("%s/.claude/settings.local.json", cp.cwd), id, &model, &effort)
-	ts := transcripts()
+	ts := jsonl_files(claude_project_dir(cp.cwd))
 	// The session of this Claude Code: the newest transcript written since it started (/clear starts a new one).
 	if len(ts) > 0 && time.diff(cp.since, ts[0].modification_time) >= 0 && ts[0].fullpath != cp.path {
-		cp.path = strings.clone(ts[0].fullpath, al())
-		cp.loading = false
-		cp.offset, cp.model, cp.last_id, cp.last, cp.sum = 0, "", "", {}, {}
-		clear(&cp.todos)
-		clear(&cp.files)
+		panel_follow(ts[0].fullpath)
+		cp.model = ""
 	}
 	if cp.page == 2 && app.now - cp.sessions_at > 5 do load_sessions(ts)
 	read_status()
@@ -531,7 +544,14 @@ panel_read :: proc() {
 		if end < 0 && (i64(n) < want || want >= 64 << 20) do return // wait for the line to be complete
 	}
 	rest := data[:end + 1]
-	for line in strings.split_lines_iterator(&rest) do if len(line) > 0 do panel_line(line)
+	for line in strings.split_lines_iterator(&rest) {
+		if len(line) == 0 do continue
+		#partial switch cp.kind {
+		case .Codex: codex_line(line)
+		case .Gemini: gemini_line(line)
+		case: panel_line(line)
+		}
+	}
 	cp.offset += i64(end + 1)
 	cp.loading = size - cp.offset >= PANEL_CHUNK
 }
@@ -740,7 +760,7 @@ COMMANDS := [?][2]string {
 
 effort_level :: proc(e: string) -> int {
 	for x, i in EFFORTS do if x[0] == e && e != "auto" do return i + 1
-	return 0
+	return 5 if e == "ultra" || e == "persistent" else 0 // Codex, above max
 }
 
 @(private = "file")
@@ -775,8 +795,10 @@ draw_agent_panel :: proc(w, h: int) {
 	#partial switch cp.kind {
 	case .Opencode: name, accent = "opencode", OPENCODE_PEACH
 	case .Antigravity: name, accent = "Antigravity", GEMINI_BLUE
+	case .Codex: name, accent = "Codex", CODEX_BLUE
+	case .Gemini: name, accent = "Gemini", GEMINI_BLUE
 	}
-	if cp.kind == .Opencode && light_bg() do accent = mix(accent, 0x000000, 0.35) // peach is too weak as text
+	if (cp.kind == .Opencode || cp.kind == .Codex) && light_bg() do accent = mix(accent, 0x000000, 0.35) // too weak as text
 
 	// Header: mark, name, folder.
 	draw_logo(list, cp.kind, {x0 + uh * 0.4, y + uh / 2}, uh * 0.4, 1)
@@ -814,10 +836,15 @@ draw_agent_panel :: proc(w, h: int) {
 		lines := [2]string{"モデル", "Effort"}
 		vals := [2]string{pretty_model(cur_model) if cp.kind == .Claude || cur_model == "" else cur_model, effort_name(cp.set_effort)}
 		models := MODELS[:]
-		if cp.kind == .Antigravity do models = agy_model_menu()
+		#partial switch cp.kind {
+		case .Antigravity: models = agy_model_menu()
+		case .Codex: models = codex_model_menu()
+		case .Gemini: models = GEMINI_MODELS[:]
+		}
 		efforts := EFFORTS[:]
 		if cp.kind != .Claude do efforts = EFFORTS[:5] // no "auto"
-		for i in 0 ..< 2 {
+		if cp.kind == .Codex do efforts = codex_effort_menu()
+		for i in 0 ..< (1 if cp.kind == .Gemini else 2) { 	// Gemini CLI has no effort levels
 			open := cp.menu == i + 1
 			hv := hover(x0, y, x1, y + row_h, mx, my)
 			rounded_rect(list, x0, y, x1, y + row_h, 8, fade(accent, 0.25) if open else fade(cfg.fg, 0.1 if hv else 0.06))
@@ -880,7 +907,7 @@ draw_agent_panel :: proc(w, h: int) {
 		card_top := y
 		y += 8
 		st := cp.status
-		if cp.kind != .Opencode {
+		if cp.kind != .Opencode && cp.kind != .Gemini {
 			draw_ui_text(list, x0 + cw * 0.8, y, "プランの使用量", dim)
 			y += uh + 6
 			if !st.five.ok && !st.week.ok && !st.spend.ok && len(st.quota) == 0 {
@@ -975,6 +1002,8 @@ draw_agent_panel :: proc(w, h: int) {
 		#partial switch cp.kind {
 		case .Opencode: commands = OPENCODE_COMMANDS[:]
 		case .Antigravity: commands = AGY_COMMANDS[:]
+		case .Codex: commands = CODEX_COMMANDS[:]
+		case .Gemini: commands = GEMINI_COMMANDS[:]
 		}
 		for cmd in commands {
 			hh := uh * 2 + 10
@@ -1051,18 +1080,35 @@ agent_panel_click :: proc(px, py: int) -> bool {
 				break
 			}
 			cp.menu = 0 if cp.menu == hh.n else hh.n
-			if cp.kind == .Antigravity && cp.menu == 1 do agy_models_load()
+			if cp.kind == .Antigravity && cp.menu == 1 || cp.kind == .Codex && cp.menu != 0 do models_load(cp.kind)
 		case .Model:
-			send(fmt.tprintf("/model %s\r", hh.arg) if hh.arg != "" else "/model\r")
+			#partial switch cp.kind {
+			case .Codex, .Gemini:
+				// The space after Gemini's name closes its list of suggestions, which would take the Enter.
+				type_slowly("/model" if hh.arg == "" else fmt.tprintf("/model %s", hh.arg) if cp.kind == .Codex else fmt.tprintf("/model set %s ", hh.arg), "\r")
+				if hh.arg != "" do keep(&cp.model, hh.arg)
+			case: send(fmt.tprintf("/model %s\r", hh.arg) if hh.arg != "" else "/model\r")
+			}
 			cp.menu, cp.scroll, cp.next_check = 0, 0, app.now + 0.5
 			if cp.kind == .Claude && hh.arg != "" && hh.arg != "default" do keep(&cp.model, hh.arg) // the next answer confirms it
 		case .Effort:
+			if cp.kind == .Codex {
+				// The level goes with a model; without a known one, open Codex's own list.
+				type_slowly(fmt.tprintf("/model %s --reasoning=%s", cp.model, hh.arg) if cp.model != "" else "/model", "\r")
+				cp.menu = 0
+				if cp.model != "" do keep(&cp.set_effort, hh.arg)
+				break
+			}
 			send(fmt.tprintf("/effort %s\r", hh.arg))
 			cp.menu, cp.next_check = 0, app.now + 0.5
 			cp.picked_effort, cp.picked_at = hh.arg, time.now()
 			keep(&cp.set_effort, hh.arg)
 		case .Command: send(hh.arg)
 		case .Resume:
+			if cp.kind == .Gemini {
+				type_slowly("/resume", "\r") // its list has no way in from outside
+				break
+			}
 			if cp.kind != .Opencode {
 				send(fmt.tprintf("/resume %s", hh.arg))
 				break

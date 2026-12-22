@@ -2,10 +2,17 @@ package kuraokami
 
 import "core:image/png"
 import "core:mem/virtual"
+import "core:strings"
+import "core:sync"
 import "core:testing"
+
+@(private = "file")
+cp_mu: sync.Mutex // tests run in parallel and the panel is one global
 
 @(test)
 test_claude_panel_transcript :: proc(t: ^testing.T) {
+	sync.mutex_lock(&cp_mu)
+	defer sync.mutex_unlock(&cp_mu)
 	testing.expect_value(t, claude_project_dir("/home/u/my.app")[len(claude_project_dir("/home/u/my.app")) - 15:], "/-home-u-my-app")
 	testing.expect_value(t, pretty_model("claude-opus-5-6"), "Opus 5.6")
 	testing.expect_value(t, pretty_model("claude-sonnet-4-5-20250929"), "Sonnet 4.5")
@@ -98,10 +105,47 @@ test_agy_panel :: proc(t: ^testing.T) {
 
 	ms := parse_agy_models("Fetching available models...\ngemini-helium-high\tGemini Helium (High)\nx\tPlain (Beta)\n", context.temp_allocator)
 	testing.expect_value(t, len(ms), 2)
-	testing.expect_value(t, ms[0], Agy_Model{"gemini-helium-high", "Gemini Helium", "high"})
-	testing.expect_value(t, ms[1], Agy_Model{"x", "Plain (Beta)", ""})
+	testing.expect(t, ms[0].id == "gemini-helium-high" && ms[0].base == "Gemini Helium" && ms[0].level == "high")
+	testing.expect(t, ms[1].id == "x" && ms[1].base == "Plain (Beta)" && ms[1].level == "")
 
 	cat := `[{"id":"m","modelID":"m","providerID":"a","limit":{"context":5,"output":1}},{"id":"m","modelID":"m","providerID":"b","limit":{"context":200000,"output":1}}]`
 	testing.expect_value(t, catalog_limit(cat, "b", "m"), 200000)
 	testing.expect_value(t, catalog_limit(cat, "c", "m"), 0)
+}
+
+@(test)
+test_codex_gemini_panel :: proc(t: ^testing.T) {
+	sync.mutex_lock(&cp_mu)
+	defer sync.mutex_unlock(&cp_mu)
+	saved := cp
+	defer {virtual.arena_free_all(&cp.arena); cp = saved}
+	cp = {cwd = "/p"}
+	cp.todos, cp.files = make([dynamic]Todo, al()), make([dynamic]string, al())
+	codex_line(`{"type":"turn_context","payload":{"cwd":"/p","model":"gpt-5.5","effort":"high"}}`)
+	codex_line(`{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":25500,"cached_input_tokens":16000,"cache_write_input_tokens":0,"output_tokens":600},"last_token_usage":{"input_tokens":13000,"cached_input_tokens":8000,"output_tokens":300},"model_context_window":258400},"rate_limits":{"primary":{"used_percent":12.5,"window_minutes":300,"resets_at":1797975865},"secondary":{"used_percent":40,"window_minutes":10080,"resets_at":null}}}}`)
+	codex_line(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","changes":{"/p/a.txt":{"type":"add"}},"status":"completed"}}}`)
+	codex_line(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","changes":{"/p/no.txt":{"type":"add"}},"status":"declined"}}}`)
+	codex_line(`{"type":"response_item","payload":{"type":"function_call","name":"update_plan","arguments":"{\"plan\":[{\"step\":\"x\",\"status\":\"pending\"}]}"}}`)
+	testing.expect(t, cp.model == "gpt-5.5" && cp.set_effort == "high")
+	testing.expect_value(t, cp.sum, [4]i64{9500, 16000, 0, 600})
+	testing.expect_value(t, cp.last, [4]i64{5000, 8000, 0, 300})
+	testing.expect_value(t, cp.status.ctx_size, 258400)
+	testing.expect(t, len(cp.status.quota) == 2 && cp.status.quota[0].name == "5 時間枠" && cp.status.quota[1].name == "週" && cp.status.quota[1].pct == 40)
+	testing.expect(t, len(cp.files) == 1 && cp.files[0] == "a.txt")
+	testing.expect(t, len(cp.todos) == 1 && cp.todos[0].text == "x")
+	testing.expect_value(t, toml_top("model_provider = \"m\"\nmodel = \"gpt-6\" # c\n[x]\nmodel = \"no\"", "model"), "gpt-6")
+	testing.expect_value(t, toml_top("[x]\nmodel = \"no\"", "model"), "")
+	ms := parse_codex_models(transmute([]u8)string(`{"models":[{"slug":"a","display_name":"A","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"}]},{"slug":"b","visibility":"hide"}]}`), context.temp_allocator)
+	testing.expect(t, len(ms) == 1 && ms[0].id == "a" && len(ms[0].levels) == 2 && ms[0].levels[1] == "ultra")
+
+	cp.sum, cp.last, cp.last_id = {}, {}, ""
+	first := `{"id":"1","type":"gemini","tokens":{"input":9000,"output":200,"cached":4000,"thoughts":50,"total":9250},"model":"gemini-2.5-pro","toolCalls":[{"name":"write_file","args":{"file_path":"/p/b.txt"},"status":"scheduled"}]}`
+	gemini_line(first)
+	testing.expect_value(t, len(cp.files), 1)
+	done, _ := strings.replace_all(first, "scheduled", "success", context.temp_allocator)
+	gemini_line(done) // the same answer again
+	testing.expect_value(t, cp.sum, [4]i64{5000, 4000, 0, 250})
+	testing.expect(t, len(cp.files) == 2 && cp.files[1] == "b.txt" && cp.model == "gemini-2.5-pro")
+	title, model := gemini_head("{\"type\":\"user\",\"content\":[{\"text\":\"<session_context>x\"}]}\n{\"type\":\"user\",\"content\":[{\"text\":\"hello\\nworld\"}]}\n{\"type\":\"gemini\",\"model\":\"m\"}")
+	testing.expect(t, title == "hello" && model == "m")
 }

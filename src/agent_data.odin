@@ -4,6 +4,8 @@ package kuraokami
 //   opencode:    its SQLite database (read-only; the library is loaded when first needed)
 //   Antigravity: the JSON it hands to its statusLine command (`kuraokami agy-status`), its SQLite list
 //                of conversations and `agy models`
+//   Codex:       its session files, its SQLite list of sessions and `codex debug models`
+//   Gemini CLI:  its session files
 
 import "base:runtime"
 import "core:c"
@@ -22,7 +24,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-PANEL_KINDS :: bit_set[Agent_Kind]{.Claude, .Opencode, .Antigravity}
+PANEL_KINDS :: bit_set[Agent_Kind]{.Claude, .Opencode, .Antigravity, .Codex, .Gemini}
 
 OPENCODE_COMMANDS := [?][2]string {
 	{"/new", "新しいセッションを始める"},
@@ -65,6 +67,66 @@ AGY_COMMANDS := [?][2]string {
 	{"/mcp", "MCP サーバーを管理する"},
 	{"/permissions", "権限の設定"},
 	{"/settings", "設定"},
+}
+
+CODEX_COMMANDS := [?][2]string {
+	{"/compact", "会話を要約して文脈を空ける"},
+	{"/new", "新しい会話を始める"},
+	{"/resume", "以前の会話を再開する"},
+	{"/fork", "会話を枝分かれさせる"},
+	{"/status", "設定とトークンの使用量"},
+	{"/usage", "使用量とプランの上限"},
+	{"/model", "モデルと思考の深さを変える"},
+	{"/plan", "計画を立ててから進める"},
+	{"/goal", "目標を達成するまで続ける"},
+	{"/review", "変更をレビューする"},
+	{"/diff", "変更の差分を見る"},
+	{"/btw", "作業を止めずに質問する"},
+	{"/copy", "直前の応答をコピーする"},
+	{"/export", "会話を書き出す"},
+	{"/init", "AGENTS.md を作る"},
+	{"/skills", "スキルを使う"},
+	{"/mcp", "MCP サーバーの一覧"},
+	{"/permissions", "権限の設定"},
+	{"/config", "設定"},
+}
+
+GEMINI_COMMANDS := [?][2]string {
+	{"/compress", "会話を要約して文脈を空ける"},
+	{"/clear", "新しい会話を始める"},
+	{"/resume", "以前の会話を再開する"},
+	{"/rewind", "以前の時点に戻る"},
+	{"/restore", "ファイルを変更前に戻す"},
+	{"/stats", "使用量の統計"},
+	{"/model", "モデルを切り替える"},
+	{"/plan", "計画を立ててから進める"},
+	{"/copy", "直前の応答をコピーする"},
+	{"/init", "GEMINI.md を作る"},
+	{"/memory show", "記憶ファイルを見る"},
+	{"/tools", "使えるツールの一覧"},
+	{"/skills list", "スキルの一覧"},
+	{"/agents list", "サブエージェントの一覧"},
+	{"/mcp", "MCP サーバーの一覧"},
+	{"/permissions", "権限の設定"},
+	{"/settings", "設定"},
+	{"/help", "ヘルプ"},
+}
+
+// What `/model set` of Gemini CLI 0.74 completes, newest first; it has no command that prints them.
+GEMINI_MODELS := [?][3]string {
+	{"auto", "Auto", "作業に合わせて自動"},
+	{"gemini-3.8-flash", "gemini-3.8-flash", ""},
+	{"gemini-3.5-flash", "gemini-3.5-flash", ""},
+	{"gemini-3.5-flash-lite", "gemini-3.5-flash-lite", ""},
+	{"gemini-3.1-pro-preview", "gemini-3.1-pro-preview", ""},
+	{"gemini-3.1-flash-lite", "gemini-3.1-flash-lite", ""},
+	{"gemini-3-pro-preview", "gemini-3-pro-preview", ""},
+	{"gemini-3-flash", "gemini-3-flash", ""},
+	{"gemini-3-flash-preview", "gemini-3-flash-preview", ""},
+	{"gemini-2.5-pro", "gemini-2.5-pro", ""},
+	{"gemini-2.5-flash", "gemini-2.5-flash", ""},
+	{"gemini-2.5-flash-lite", "gemini-2.5-flash-lite", ""},
+	{"", "その他…", "Gemini の一覧"},
 }
 
 // ---------- SQLite ----------
@@ -212,13 +274,8 @@ opencode_read :: proc(db: rawptr) {
 			continue
 		}
 		v, err := json.parse_string(db_str(st, 2), allocator = context.temp_allocator)
-		todos, ok := v.(json.Array)
-		if err != nil || !ok do continue
-		clear(&cp.todos)
-		for td in todos {
-			o, _ := td.(json.Object)
-			append(&cp.todos, Todo{"", strings.clone(jstr(o, "content"), al()), strings.clone(jstr(o, "status"), al())})
-		}
+		if err != nil do continue
+		set_todos(v, "content")
 	}
 	sq.finalize(st)
 	cp.offset = next
@@ -300,6 +357,7 @@ sessions_from :: proc(st: rawptr, when_: proc(st: rawptr) -> time.Time) {
 	out := make([dynamic]Claude_Session, a)
 	for db_row(st) {
 		s := Claude_Session{strings.clone(db_str(st, 0), a), strings.clone(db_str(st, 1), a), strings.clone(db_str(st, 2), a), when_(st)}
+		if i := strings.index_byte(s.title, '\n'); i >= 0 do s.title = s.title[:i]
 		if s.title == "" do s.title = "（無題）"
 		append(&out, s)
 	}
@@ -440,42 +498,56 @@ quota_arena: virtual.Arena
 @(private = "file")
 panel_quota_alloc :: proc() -> runtime.Allocator {return virtual.arena_allocator(&quota_arena)}
 
-// Models of the account, from `agy models` (it asks the server, about 2 s): lines of "id<TAB>name (Level)".
+// Models the account can use, asked from the agent itself in a thread (up to 2 s).
 Agy_Model :: struct {
 	id, base, level: string,
+	levels:          []string, // Codex
 }
-agy_models: struct {
+Model_List :: struct {
 	mu:      sync.Mutex,
 	list:    []Agy_Model, // set once, never freed
 	started: bool,
 }
+model_lists: [Agent_Kind]Model_List
 
-agy_models_load :: proc() {
-	if agy_models.started do return
-	agy_models.started = true
-	thread.create_and_start(proc() {
-		r, w, perr := os.pipe()
-		if perr != nil do return
-		_, err := os.process_start({command = {"agy", "models"}, stdout = w})
-		os.close(w)
+models_load :: proc(kind: Agent_Kind) {
+	if model_lists[kind].started do return
+	model_lists[kind].started = true
+	thread.create_and_start_with_poly_data(kind, proc(kind: Agent_Kind) {
+		defer free_all(context.temp_allocator)
+		command: []string = {"agy", "models"}
+		if kind == .Codex do command = {"codex", "debug", "models"}
 		out: [dynamic]u8
 		defer delete(out)
-		buf: [4096]u8
-		for err == nil {
-			n, rerr := os.read(r, buf[:])
-			if n > 0 do append(&out, ..buf[:n])
-			if n <= 0 || rerr != nil || len(out) > 1 << 20 do break
+		if r, w, perr := os.pipe(); perr == nil {
+			_, err := os.process_start({command = command, stdout = w})
+			os.close(w)
+			buf: [4096]u8
+			for err == nil {
+				n, rerr := os.read(r, buf[:])
+				if n > 0 do append(&out, ..buf[:n])
+				if n <= 0 || rerr != nil || len(out) > 16 << 20 do break
+			}
+			os.close(r)
 		}
-		os.close(r)
-		list := parse_agy_models(string(out[:]))
-		sync.mutex_lock(&agy_models.mu)
-		agy_models.list = list
-		agy_models.started = len(list) > 0 // not found or offline: the next time the menu opens tries again
-		sync.mutex_unlock(&agy_models.mu)
+		list := parse_codex_models(out[:]) if kind == .Codex else parse_agy_models(string(out[:]))
+		l := &model_lists[kind]
+		sync.mutex_lock(&l.mu)
+		l.list = list
+		l.started = len(list) > 0 // not found or offline: the next time the menu opens tries again
+		sync.mutex_unlock(&l.mu)
 		push_wake()
 	}, context, self_cleanup = true)
 }
 
+models_of :: proc(kind: Agent_Kind) -> []Agy_Model {
+	l := &model_lists[kind]
+	sync.mutex_lock(&l.mu)
+	defer sync.mutex_unlock(&l.mu)
+	return l.list
+}
+
+// `agy models`: lines of "id<TAB>name (Level)".
 parse_agy_models :: proc(text: string, allocator := context.allocator) -> []Agy_Model {
 	out := make([dynamic]Agy_Model, allocator)
 	rest := text
@@ -483,16 +555,14 @@ parse_agy_models :: proc(text: string, allocator := context.allocator) -> []Agy_
 		i := strings.index_byte(line, '\t')
 		if i <= 0 do continue
 		base, level := split_level(strings.trim_space(line[i + 1:]))
-		append(&out, Agy_Model{strings.clone(line[:i], allocator), strings.clone(base, allocator), strings.clone(level, allocator)})
+		append(&out, Agy_Model{strings.clone(line[:i], allocator), strings.clone(base, allocator), strings.clone(level, allocator), nil})
 	}
 	return out[:]
 }
 
 // One entry per model: its id at the current effort level, else the first one listed.
 agy_model_menu :: proc() -> [][3]string {
-	sync.mutex_lock(&agy_models.mu)
-	list := agy_models.list
-	sync.mutex_unlock(&agy_models.mu)
+	list := models_of(.Antigravity)
 	out := make([dynamic][3]string, context.temp_allocator)
 	next: for m in list {
 		for &e in out do if e[1] == m.base {
@@ -501,6 +571,283 @@ agy_model_menu :: proc() -> [][3]string {
 		}
 		append(&out, [3]string{m.id, m.base, ""})
 	}
-	append(&out, [3]string{"", "その他…", "Antigravity の一覧" if len(list) > 0 || !agy_models.started else "読み込み中"})
+	append(&out, [3]string{"", "その他…", "Antigravity の一覧" if len(list) > 0 || !model_lists[.Antigravity].started else "読み込み中"})
 	return out[:]
+}
+
+// ---------- Codex ----------
+
+codex_home :: proc() -> string {
+	if h := os.get_env("CODEX_HOME", context.temp_allocator); h != "" do return h
+	return fmt.tprintf("%s/.codex", home_dir())
+}
+
+codex_refresh :: proc() {
+	cp.status_on = true // the limits are in the session file: nothing to install
+	if cp.model == "" {
+		if text, err := os.read_entire_file_from_path(fmt.tprintf("%s/config.toml", codex_home()), context.temp_allocator); err == nil {
+			keep(&cp.model, toml_top(string(text), "model"))
+			keep(&cp.set_effort, toml_top(string(text), "model_reasoning_effort"))
+		}
+	}
+	// state_5.sqlite today; the number goes up with the schema.
+	path: string
+	fis, _ := os.read_all_directory_by_path(codex_home(), context.temp_allocator)
+	best := -1
+	for fi in fis {
+		if !strings.has_prefix(fi.name, "state_") || !strings.has_suffix(fi.name, ".sqlite") do continue
+		if n, ok := strconv.parse_int(fi.name[6:len(fi.name) - 7]); ok && n > best do best, path = n, fi.fullpath
+	}
+	if db := db_open(path) if path != "" else nil; db != nil {
+		defer sq.close(db)
+		// Conversations of the interactive program ("exec" and subagents are not).
+		st := db_query(db, `select rollout_path from threads where cwd = ?1 and archived = 0 and source in ('cli', 'vscode') and updated_at >= ?2
+			order by updated_at desc limit 1`, cp.cwd, time.time_to_unix(cp.since))
+		if db_row(st) do panel_follow(db_str(st, 0))
+		sq.finalize(st)
+		if cp.page == 2 && app.now - cp.sessions_at > 5 {
+			st = db_query(db, `select id, title, coalesce(model,''), updated_at from threads where cwd = ?1 and archived = 0 and source in ('cli', 'vscode')
+				order by updated_at desc limit 15`, cp.cwd)
+			sessions_from(st, proc(st: rawptr) -> time.Time {return time.unix(db_int(st, 3), 0)})
+		}
+	}
+	panel_read()
+}
+
+// key = "value" before the first [table].
+toml_top :: proc(text, key: string) -> string {
+	rest := text
+	for line in strings.split_lines_iterator(&rest) {
+		l := strings.trim_space(line)
+		if strings.has_prefix(l, "[") do break
+		if !strings.has_prefix(l, key) do continue
+		l = strings.trim_space(l[len(key):])
+		if !strings.has_prefix(l, "=") do continue
+		l = strings.trim_space(l[1:])
+		if len(l) < 2 || (l[0] != '"' && l[0] != '\'') do continue
+		if end := strings.index_byte(l[1:], l[0]); end >= 0 do return l[1:1 + end]
+	}
+	return ""
+}
+
+codex_line :: proc(line: string) {
+	wanted := false // most bytes are instructions and tool output: skip them unparsed
+	for w in ([?]string{`"type":"turn_context"`, `"type":"token_count"`, `"type":"FileChange"`, `"type":"patch_apply_end"`, `"name":"update_plan"`}) do if strings.contains(line, w) {wanted = true; break}
+	if !wanted do return
+	v, err := json.parse_string(line, allocator = context.temp_allocator)
+	if err != nil do return
+	o, _ := v.(json.Object)
+	p, _ := o["payload"].(json.Object)
+	if jstr(o, "type") == "turn_context" {
+		if m := jstr(p, "model"); m != "" do keep(&cp.model, m)
+		effort := jstr(p, "effort")
+		keep(&cp.set_effort, effort if effort != "" else "default")
+		return
+	}
+	switch jstr(p, "type") {
+	case "token_count":
+		info, _ := p["info"].(json.Object)
+		usage :: proc(info: json.Object, k: string) -> (u: [4]i64, ok: bool) {
+			t := info[k].(json.Object) or_return
+			cached, written := jnum(t, "cached_input_tokens"), jnum(t, "cache_write_input_tokens")
+			return {jnum(t, "input_tokens") - cached - written, cached, written, jnum(t, "output_tokens")}, true // input counts all three
+		}
+		if u, ok := usage(info, "total_token_usage"); ok do cp.sum = u
+		if u, ok := usage(info, "last_token_usage"); ok do cp.last = u
+		if n := jnum(info, "model_context_window"); n > 0 do cp.status.ctx_size = n
+		limits, _ := p["rate_limits"].(json.Object)
+		windows: [2]Named_Window
+		n := 0
+		for k in ([?]string{"primary", "secondary"}) {
+			w, ok := limits[k].(json.Object)
+			if !ok do continue
+			pct, _ := jfloat(w, "used_percent")
+			windows[n] = {window_name(jnum(w, "window_minutes")), Rate_Window{true, pct, jnum(w, "resets_at")}}
+			n += 1
+		}
+		if n == 0 do return
+		virtual.arena_free_all(&quota_arena)
+		cp.status.quota = slice.clone(windows[:n], panel_quota_alloc())
+		for &w in cp.status.quota do w.name = strings.clone(w.name, panel_quota_alloc())
+	case "patch_apply_end", "item_completed":
+		it := p
+		if item, ok := p["item"].(json.Object); ok do it = item
+		if jstr(it, "status") == "failed" || jstr(it, "status") == "declined" do return
+		changes, _ := it["changes"].(json.Object)
+		names, _ := slice.map_keys(changes, context.temp_allocator)
+		slice.sort(names)
+		for f in names do panel_file(f)
+	case "function_call":
+		args, aerr := json.parse_string(jstr(p, "arguments"), allocator = context.temp_allocator)
+		a, _ := args.(json.Object)
+		if aerr == nil do set_todos(a["plan"], "step")
+	}
+}
+
+@(private = "file")
+window_name :: proc(minutes: i64) -> string {
+	switch {
+	case minutes == 7 * 24 * 60: return "週"
+	case minutes > 0 && minutes % (24 * 60) == 0: return fmt.tprintf("%d 日", minutes / (24 * 60))
+	case minutes > 0 && minutes % 60 == 0: return fmt.tprintf("%d 時間枠", minutes / 60)
+	case minutes > 0: return fmt.tprintf("%d 分枠", minutes)
+	}
+	return "上限"
+}
+
+@(private = "file")
+set_todos :: proc(list: json.Value, text: string) {
+	arr, ok := list.(json.Array)
+	if !ok do return
+	clear(&cp.todos)
+	for td in arr {
+		o, _ := td.(json.Object)
+		append(&cp.todos, Todo{"", strings.clone(jstr(o, text), al()), strings.clone(jstr(o, "status"), al())})
+	}
+}
+
+parse_codex_models :: proc(data: []u8, allocator := context.allocator) -> []Agy_Model {
+	v, err := json.parse(data, allocator = context.temp_allocator)
+	o, _ := v.(json.Object)
+	models, _ := o["models"].(json.Array)
+	if err != nil do return nil
+	out := make([dynamic]Agy_Model, allocator)
+	for x in models {
+		m, _ := x.(json.Object)
+		if jstr(m, "visibility") != "list" do continue
+		levels := make([dynamic]string, allocator)
+		ls, _ := m["supported_reasoning_levels"].(json.Array)
+		for l in ls {
+			lo, _ := l.(json.Object)
+			append(&levels, strings.clone(jstr(lo, "effort"), allocator))
+		}
+		append(&out, Agy_Model{strings.clone(jstr(m, "slug"), allocator), strings.clone(jstr(m, "display_name"), allocator), "", levels[:]})
+	}
+	return out[:]
+}
+
+codex_model_menu :: proc() -> [][3]string {
+	list := models_of(.Codex)
+	out := make([dynamic][3]string, context.temp_allocator)
+	for m in list do append(&out, [3]string{m.id, m.base, ""})
+	append(&out, [3]string{"", "その他…", "Codex の一覧" if len(list) > 0 || !model_lists[.Codex].started else "読み込み中"})
+	return out[:]
+}
+
+// The levels of the current model; some have more than the usual five.
+codex_effort_menu :: proc() -> [][3]string {
+	for m in models_of(.Codex) {
+		if m.id != cp.model || len(m.levels) == 0 do continue
+		out := make([dynamic][3]string, context.temp_allocator)
+		next: for l in m.levels {
+			for e in EFFORTS do if e[0] == l {append(&out, e); continue next}
+			append(&out, [3]string{l, l, ""})
+		}
+		return out[:]
+	}
+	return EFFORTS[:5]
+}
+
+// ---------- Gemini CLI ----------
+
+// shortcut: the layout since projects.json (a folder name per project, *.jsonl); older versions used a hash and one JSON per session.
+@(private = "file")
+gemini_sessions :: proc() -> []os.File_Info {
+	home := fmt.tprintf("%s/.gemini", home_dir())
+	text, err := os.read_entire_file_from_path(fmt.tprintf("%s/projects.json", home), context.temp_allocator)
+	if err != nil do return nil
+	v, _ := json.parse_string(string(text), allocator = context.temp_allocator)
+	o, _ := v.(json.Object)
+	projects, _ := o["projects"].(json.Object)
+	name := jstr(projects, cp.cwd)
+	if !valid_session_id(name) do return nil // becomes part of a path
+	return jsonl_files(fmt.tprintf("%s/tmp/%s/chats", home, name))
+}
+
+gemini_refresh :: proc() {
+	if cp.model == "" {
+		keep(&cp.model, "auto")
+		if text, err := os.read_entire_file_from_path(fmt.tprintf("%s/.gemini/settings.json", home_dir()), context.temp_allocator); err == nil {
+			v, _ := json.parse_string(string(text), allocator = context.temp_allocator)
+			o, _ := v.(json.Object)
+			m, _ := o["model"].(json.Object)
+			if n := jstr(m, "name"); n != "" do keep(&cp.model, n)
+		}
+	}
+	fis := gemini_sessions()
+	if len(fis) > 0 && time.diff(cp.since, fis[0].modification_time) >= 0 do panel_follow(fis[0].fullpath)
+	if cp.page == 2 && app.now - cp.sessions_at > 5 {
+		cp.sessions_at = app.now
+		clear(&cp.hits) // they point at the old ids
+		virtual.arena_free_all(&cp.sess_arena)
+		a := virtual.arena_allocator(&cp.sess_arena)
+		out := make([dynamic]Claude_Session, a)
+		buf := make([]u8, 256 << 10, context.temp_allocator)
+		for fi in fis[:min(len(fis), 15)] {
+			f, err := os.open(fi.fullpath)
+			if err != nil do continue
+			n, _ := os.read(f, buf)
+			os.close(f)
+			title, model := gemini_head(string(buf[:max(n, 0)]))
+			if title == "" do continue // opened and left without a word
+			append(&out, Claude_Session{strings.clone(strings.trim_suffix(fi.name, ".jsonl"), a), strings.clone(title, a), strings.clone(model, a), fi.modification_time})
+		}
+		cp.sessions = out[:]
+	}
+	panel_read()
+}
+
+// The first thing the user said and the first model that answered.
+gemini_head :: proc(head: string) -> (title, model: string) {
+	rest := head
+	for line in strings.split_lines_iterator(&rest) {
+		if title != "" && model != "" do break
+		v, err := json.parse_string(line, allocator = context.temp_allocator)
+		o, ok := v.(json.Object)
+		if err != nil || !ok do continue
+		switch jstr(o, "type") {
+		case "gemini":
+			if model == "" do model = jstr(o, "model")
+		case "user":
+			parts, _ := o["content"].(json.Array)
+			if title != "" || len(parts) == 0 do continue
+			p, _ := parts[0].(json.Object)
+			t := strings.trim_space(jstr(p, "text"))
+			if strings.has_prefix(t, "<session_context>") do continue
+			if i := strings.index_byte(t, '\n'); i >= 0 do t = t[:i]
+			title = t
+		}
+	}
+	return
+}
+
+gemini_line :: proc(line: string) {
+	if !strings.contains(line, `"type":"gemini"`) do return
+	v, err := json.parse_string(line, allocator = context.temp_allocator)
+	o, _ := v.(json.Object)
+	if err != nil || jstr(o, "type") != "gemini" do return
+	if m := jstr(o, "model"); m != "" {
+		keep(&cp.model, m)
+		cp.status.ctx_size = 1 << 20 if strings.has_prefix(m, "gemini-") else 0
+	}
+	if t, ok := o["tokens"].(json.Object); ok {
+		cached := jnum(t, "cached")
+		cur := [4]i64{jnum(t, "input") - cached, cached, 0, jnum(t, "output") + jnum(t, "thoughts")} // input counts the cached ones too
+		// An answer is written again, with the same id, whenever one of its tools moves on: count it once.
+		id := jstr(o, "id")
+		if id != "" && id == cp.last_id do cp.sum -= cp.last
+		cp.sum += cur
+		cp.last = cur
+		keep(&cp.last_id, id)
+	}
+	calls, _ := o["toolCalls"].(json.Array)
+	for x in calls {
+		c, _ := x.(json.Object)
+		if jstr(c, "status") != "success" do continue
+		args, _ := c["args"].(json.Object)
+		switch jstr(c, "name") {
+		case "write_file", "replace": panel_file(jstr(args, "file_path"))
+		case "write_todos": set_todos(args["todos"], "description")
+		}
+	}
 }
