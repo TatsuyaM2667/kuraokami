@@ -10,6 +10,7 @@
 kuraokami [--working-directory DIR] [--quick] [--shell] [-e コマンド 引数...]
 kuraokami ctl <コマンド> [引数...]
 kuraokami agent-state <状態> [詳細]
+kuraokami claude-status [--install]
 kuraokami --version | --help
 ```
 
@@ -81,6 +82,10 @@ kuraokami agent-state working "詳細"
 ```
 
 制御端末（`/dev/tty`）に `OSC 7700` を書き込み、このペインで動いているエージェントの状態を kuraokami に伝えます。状態は `working` `blocked` `idle` `done` `clear`。
+
+### `kuraokami claude-status`
+
+Claude Code のステータスライン用のコマンドです。標準入力で受け取った JSON を `~/.cache/kuraokami/claude-status/<セッション ID>.json` に保存し、モデル・Effort・コンテキスト・プランの使用率を 1 行で出力します。`--install` を付けると `~/.claude/settings.json` に登録します（すでに `statusLine` があれば変更しません）。詳しくは [AI エージェント](#/agents)。
 
 ## 詳解: 起動の内訳
 

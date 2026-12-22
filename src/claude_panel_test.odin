@@ -39,3 +39,20 @@ test_claude_panel_transcript :: proc(t: ^testing.T) {
 	virtual.arena_destroy(&cp.arena)
 	cp = {}
 }
+
+@(test)
+test_claude_status :: proc(t: ^testing.T) {
+	testing.expect(t, valid_session_id("24572642-ba86-45b7-915b-0c2b761d6124"))
+	testing.expect(t, !valid_session_id("../../etc/passwd"))
+	testing.expect(t, !valid_session_id(""))
+	st, id := parse_claude_status(`{"session_id":"abc","rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1738425600},"seven_day":{"used_percentage":100,"resets_at":1738857600}},"context_window":{"context_window_size":1000000,"used_percentage":8}}`)
+	testing.expect_value(t, id, "abc")
+	testing.expect(t, st.five.ok && st.week.ok && !st.spend.ok)
+	testing.expect_value(t, st.five.pct, 23.5)
+	testing.expect_value(t, st.week.pct, 100)
+	testing.expect_value(t, st.five.resets, 1738425600)
+	testing.expect_value(t, st.ctx_size, 1_000_000)
+	// Before the first answer (or on an API key plan) there is no rate_limits object.
+	st2, _ := parse_claude_status(`{"session_id":"abc","model":{"display_name":"Opus"}}`)
+	testing.expect(t, st2.ok && !st2.five.ok && !st2.week.ok)
+}

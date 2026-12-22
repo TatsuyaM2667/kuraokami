@@ -179,6 +179,7 @@ Claude_Panel :: struct {
 	menu:           int, // 0 closed, 1 model, 2 effort
 	hits:           [dynamic]Panel_Hit,
 	over:           bool,
+	status:         Claude_Status, // from `kuraokami claude-status`
 }
 
 cp: Claude_Panel
@@ -296,6 +297,7 @@ panel_refresh :: proc() {
 		clear(&cp.files)
 	}
 	if cp.page == 2 && app.now - cp.sessions_at > 5 do load_sessions(ts)
+	read_status()
 	if cp.path == "" do return
 	f, err := os.open(cp.path)
 	if err != nil do return
@@ -536,6 +538,42 @@ draw_agent_panel :: proc(w, h: int) {
 		// Tokens and context.
 		card_top := y
 		y += 8
+		draw_ui_text(list, x0 + cw * 0.8, y, "プランの使用量", dim)
+		y += uh + 6
+		st := cp.status
+		if !st.five.ok && !st.week.ok && !st.spend.ok {
+			msg := "最初の応答の後に表示されます" if st.ok else "表示するには端末で次を実行:"
+			draw_ui_text(list, x0 + cw * 0.8, y, msg, fade(cfg.fg, 0.4))
+			y += uh + 4
+			if !st.ok {
+				draw_ui_text(list, x0 + cw * 0.8, y, "kuraokami claude-status --install", fade(CLAUDE_ORANGE, 0.9))
+				y += uh + 4
+			}
+		}
+		wins := [3]Rate_Window{st.five, st.week, st.spend}
+		names := [3]string{"5 時間枠", "週（全モデル）", "利用上限"}
+		for wd, i in wins {
+			if !wd.ok do continue
+			pct := fmt.tprintf("%d%%", int(wd.pct + 0.5))
+			if i == 2 && st.limit > 0 do pct = fmt.tprintf("$%.0f / $%.0f", st.used_usd, st.limit)
+			draw_ui_text(list, x0 + cw * 0.8, y, names[i], strong)
+			draw_ui_text(list, x1 - cw * 0.8 - ui_text_width(pct), y, pct, strong)
+			y += uh + 4
+			p := f32(clamp(wd.pct / 100, 0, 1))
+			bw := x1 - x0 - cw * 1.6
+			rounded_rect(list, x0 + cw * 0.8, y, x1 - cw * 0.8, y + 6, 3, fade(cfg.fg, 0.12))
+			bar := mix(0x8FA8FF, CLAUDE_ORANGE, p * 1.4) if p < 0.9 else 0xE5534B
+			if p > 0 do rounded_rect(list, x0 + cw * 0.8, y, x0 + cw * 0.8 + max(bw * p, 6), y + 6, 3, fade(bar, 1))
+			y += 10
+			if wd.resets > 0 {
+				draw_ui_text(list, x0 + cw * 0.8, y, fmt.tprintf("リセット %s", reset_time(wd.resets)), fade(cfg.fg, 0.4))
+				y += uh + 2
+			}
+			y += 4
+		}
+		y += 4
+		quad(list, x0 + cw * 0.8, y, x1 - cw * 0.8, y + 1, fade(cfg.fg, 0.08))
+		y += 8
 		draw_ui_text(list, x0 + cw * 0.8, y, "トークン（このセッション）", dim)
 		y += uh + 6
 		if cp.path == "" {
@@ -557,6 +595,7 @@ draw_agent_panel :: proc(w, h: int) {
 		y += 4
 		used := cp.last[0] + cp.last[1] + cp.last[2] + cp.last[3]
 		window := i64(1_000_000) if strings.contains(cp.set_model, "[1m]") || used > 200_000 else 200_000
+		if cp.status.ctx_size > 0 do window = cp.status.ctx_size
 		pct := f32(used) / f32(window)
 		ptxt := fmt.tprintf("%d%%", int(pct * 100 + 0.5))
 		draw_ui_text(list, x0 + cw * 0.8, y, "コンテキスト", dim)
@@ -666,4 +705,159 @@ agent_panel_click :: proc(px, py: int) -> bool {
 	}
 	app.redraw = true
 	return true
+}
+
+// ---------- plan usage via Claude Code's status line ----------
+// The 5-hour and weekly limits live on Anthropic's side; Claude Code hands them to its statusLine
+// command on stdin (rate_limits.five_hour / seven_day, percent 0..100, resets_at in epoch seconds).
+// `kuraokami claude-status` is that command: it saves the JSON per session for the panel and prints
+// a one-line status for Claude Code to show.
+
+claude_status_dir :: proc() -> string {return fmt.tprintf("%s/claude-status", cache_dir())}
+
+// Session ids become file names: letters, digits, '-' and '_' only.
+valid_session_id :: proc(s: string) -> bool {
+	if len(s) == 0 || len(s) > 128 do return false
+	for ch in transmute([]u8)s do if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '-' || ch == '_') do return false
+	return true
+}
+
+Rate_Window :: struct {
+	ok:       bool,
+	pct:      f64,
+	resets:   i64,
+}
+
+Claude_Status :: struct {
+	ok:              bool,
+	five, week:      Rate_Window,
+	spend:           Rate_Window,
+	used_usd, limit: f64,
+	ctx_size:        i64,
+	ctx_pct:         f64,
+	effort:          string, // temp
+}
+
+@(private = "file")
+jfloat :: proc(o: json.Object, k: string) -> (f64, bool) {
+	#partial switch x in o[k] {
+	case json.Integer: return f64(x), true
+	case json.Float: return f64(x), true
+	}
+	return 0, false
+}
+
+parse_claude_status :: proc(data: string) -> (st: Claude_Status, id: string) {
+	v, err := json.parse_string(data, allocator = context.temp_allocator)
+	if err != nil do return
+	o, ok := v.(json.Object)
+	if !ok do return
+	st.ok = true
+	id = jstr(o, "session_id")
+	if rl, rok := o["rate_limits"].(json.Object); rok {
+		win :: proc(rl: json.Object, k: string) -> (w: Rate_Window) {
+			x, ok := rl[k].(json.Object)
+			if !ok do return
+			w.pct, w.ok = jfloat(x, "used_percentage")
+			w.resets = jnum(x, "resets_at")
+			return
+		}
+		st.five, st.week, st.spend = win(rl, "five_hour"), win(rl, "seven_day"), win(rl, "spend_limit")
+		if sp, sok := rl["spend_limit"].(json.Object); sok {
+			st.used_usd, _ = jfloat(sp, "used_usd")
+			st.limit, _ = jfloat(sp, "limit_usd")
+		}
+	}
+	if cw, cok := o["context_window"].(json.Object); cok {
+		st.ctx_size = jnum(cw, "context_window_size")
+		st.ctx_pct, _ = jfloat(cw, "used_percentage")
+	}
+	if ef, eok := o["effort"].(json.Object); eok do st.effort = jstr(ef, "level")
+	return
+}
+
+claude_status_cli :: proc(args: []string) -> int {
+	if len(args) > 0 && args[0] == "--install" do return claude_status_install()
+	data, err := os.read_entire_file_from_file(os.stdin, context.allocator)
+	if err != nil || len(data) > 4 << 20 do return 0 // print nothing rather than break Claude Code's screen
+	st, id := parse_claude_status(string(data))
+	if valid_session_id(id) {
+		dir := claude_status_dir()
+		_ = os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User})
+		path := fmt.tprintf("%s/%s.json", dir, id)
+		tmp := fmt.tprintf("%s.%d.tmp", path, os.get_pid())
+		// Write then rename: the panel never reads a half-written file.
+		if os.write_entire_file(tmp, data, {.Read_User, .Write_User}) == nil do _ = os.rename(tmp, path)
+	}
+	// The line Claude Code shows under its prompt.
+	v, _ := json.parse_string(string(data), allocator = context.temp_allocator)
+	o, _ := v.(json.Object)
+	m, _ := o["model"].(json.Object)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, jstr(m, "display_name"))
+	if st.effort != "" do fmt.sbprintf(&b, " · %s", st.effort)
+	if st.ctx_size > 0 do fmt.sbprintf(&b, " · 文脈 %d%%", int(st.ctx_pct + 0.5))
+	if st.five.ok do fmt.sbprintf(&b, " · 5時間 %d%%", int(st.five.pct + 0.5))
+	if st.week.ok do fmt.sbprintf(&b, " · 週 %d%%", int(st.week.pct + 0.5))
+	fmt.println(strings.trim_prefix(strings.to_string(b), " · "))
+	return 0
+}
+
+// Add {"statusLine": kuraokami claude-status} to ~/.claude/settings.json, keeping the rest of the
+// file byte for byte (the new key is inserted after the opening brace). Refuses to replace a
+// status line the user already has.
+claude_status_install :: proc() -> int {
+	path := fmt.tprintf("%s/settings.json", claude_home())
+	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
+	text := string(data) if rerr == nil else "{}"
+	v, jerr := json.parse_string(text, allocator = context.temp_allocator)
+	o, ok := v.(json.Object)
+	if jerr != nil || !ok {
+		fmt.eprintfln("kuraokami: %s is not a JSON object; add the statusLine by hand:", path)
+		fmt.eprintln(`  "statusLine": {"type": "command", "command": "kuraokami claude-status"}`)
+		return 1
+	}
+	if "statusLine" in o {
+		fmt.eprintfln("kuraokami: %s already has a statusLine; it was left as it is.", path)
+		fmt.eprintln(`To use kuraokami's, set it to {"type": "command", "command": "kuraokami claude-status"}`)
+		return 1
+	}
+	exe, eerr := os.get_executable_path(context.temp_allocator)
+	if eerr != nil do exe = "kuraokami"
+	cmd, _ := json.marshal(fmt.tprintf("%s claude-status", exe), allocator = context.temp_allocator)
+	entry := fmt.tprintf(`"statusLine": {{"type": "command", "command": %s}}`, string(cmd))
+	brace := strings.index_byte(text, '{')
+	out := fmt.tprintf("%s\n  %s%s%s", text[:brace + 1], entry, "," if len(o) > 0 else "\n", text[brace + 1:])
+	_ = os.make_directory_all(claude_home())
+	if rerr == nil do _ = os.write_entire_file(fmt.tprintf("%s.kuraokami-backup", path), data)
+	tmp := fmt.tprintf("%s.kuraokami-tmp", path)
+	if os.write_entire_file(tmp, transmute([]u8)out) != nil || os.rename(tmp, path) != nil {
+		fmt.eprintfln("kuraokami: could not write %s", path)
+		return 1
+	}
+	fmt.printfln("added the statusLine to %s (backup: %s.kuraokami-backup).", path, path)
+	fmt.println("Claude Code sessions started from now on report plan usage to kuraokami.")
+	return 0
+}
+
+@(private = "file")
+read_status :: proc() {
+	cp.status = {}
+	if cp.path == "" do return
+	id := strings.trim_suffix(cp.path[strings.last_index_byte(cp.path, '/') + 1:], ".jsonl")
+	if !valid_session_id(id) do return
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/%s.json", claude_status_dir(), id), context.temp_allocator)
+	if err != nil || len(data) > 4 << 20 do return
+	cp.status, _ = parse_claude_status(string(data))
+	cp.status.effort = ""
+}
+
+// "14:30" today, "12/27 10:00" otherwise.
+reset_time :: proc(at: i64) -> string {
+	t := libc.time_t(at)
+	tm := libc.localtime(&t)
+	if tm == nil do return ""
+	now := libc.time(nil)
+	if at - i64(now) < 20 * 3600 do return fmt.tprintf("%02d:%02d", tm.tm_hour, tm.tm_min)
+	return fmt.tprintf("%d/%d %02d:%02d", tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min)
 }
