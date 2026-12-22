@@ -116,7 +116,7 @@ keybind = ctrl+shift+t=new_tab
 | `agent-splash` | `true` | Claude Code・Codex・Gemini・opencode・Antigravity 起動時のアニメーション |
 | `agent-splash-name` | （空 = `$USER`） | 起動アニメーションのあいさつに出す名前 |
 | `agent-splash-font` | `Noto Serif, DejaVu Serif, serif` | 起動アニメーションの大きな文字のフォント |
-| `agent-panel` | `true` | フォーカス中の Claude Code の情報を右に出すパネル |
+| `agent-panel` | `true` | フォーカス中の Claude Code・opencode・Antigravity の情報を右に出すパネル |
 
 ## キーバインド
 

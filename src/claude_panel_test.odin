@@ -82,3 +82,26 @@ test_agent_logos :: proc(t: ^testing.T) {
 	one := logo_shrink(px[:], 2, 2, 1)
 	testing.expect_value(t, [4]u8{one[0], one[1], one[2], one[3]}, [4]u8{255, 0, 0, 127})
 }
+
+@(test)
+test_agy_panel :: proc(t: ^testing.T) {
+	st, _ := parse_agy_status(`{"conversation_id":"","email":"x","model":{"id":"Gemini Helium (High)","display_name":"Gemini Helium (High)","effort":"high"},"context_window":{"total_input_tokens":1200,"total_output_tokens":34,"context_window_size":1048576,"used_percentage":2.5,"current_usage":null},"quota":{"gemini-weekly":{"remaining_fraction":0.75,"reset_time":"2026-12-29T21:23:14Z"},"b-5h":{"remaining_fraction":1}}}`)
+	testing.expect(t, st.ok && st.model == "Gemini Helium (High)" && st.effort == "high" && st.ctx_size == 1048576)
+	testing.expect_value(t, st.tokens, [4]i64{1200, 0, 0, 34})
+	testing.expect_value(t, len(st.quota), 2)
+	testing.expect_value(t, st.quota[0].name, "B 5 時間枠")
+	testing.expect_value(t, st.quota[1].name, "Gemini 週")
+	testing.expect_value(t, st.quota[1].pct, 25)
+	testing.expect_value(t, st.quota[1].resets, 1798579394)
+	bad, _ := parse_agy_status("[1]")
+	testing.expect(t, !bad.ok)
+
+	ms := parse_agy_models("Fetching available models...\ngemini-helium-high\tGemini Helium (High)\nx\tPlain (Beta)\n", context.temp_allocator)
+	testing.expect_value(t, len(ms), 2)
+	testing.expect_value(t, ms[0], Agy_Model{"gemini-helium-high", "Gemini Helium", "high"})
+	testing.expect_value(t, ms[1], Agy_Model{"x", "Plain (Beta)", ""})
+
+	cat := `[{"id":"m","modelID":"m","providerID":"a","limit":{"context":5,"output":1}},{"id":"m","modelID":"m","providerID":"b","limit":{"context":200000,"output":1}}]`
+	testing.expect_value(t, catalog_limit(cat, "b", "m"), 200000)
+	testing.expect_value(t, catalog_limit(cat, "c", "m"), 0)
+}

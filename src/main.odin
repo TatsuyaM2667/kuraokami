@@ -1757,6 +1757,7 @@ main :: proc() {
 	if len(args) > 1 && args[1] == "ctl" do os.exit(ctl_client(args[2:]))
 	if len(args) > 1 && args[1] == "agent-state" do os.exit(agent_state_cli(args[2:]))
 	if len(args) > 1 && args[1] == "claude-status" do os.exit(claude_status_cli(args[2:]))
+	if len(args) > 1 && args[1] == "agy-status" do os.exit(agy_status_cli(args[2:]))
 	for i := 1; i < len(args); i += 1 {
 		switch args[i] {
 		case "-v", "--version":
@@ -1768,6 +1769,7 @@ main :: proc() {
 			fmt.println("       kuraokami ctl <command>          control panes and agents from inside kuraokami (kuraokami ctl help)")
 			fmt.println("       kuraokami agent-state <state>    report an AI agent's state: working|blocked|idle|done|clear")
 			fmt.println("       kuraokami claude-status          Claude Code statusLine command (plan usage for the panel); --install adds it")
+			fmt.println("       kuraokami agy-status             the same for Antigravity CLI (agy)")
 			fmt.println("config:", config_path())
 			return
 		case "--shell":

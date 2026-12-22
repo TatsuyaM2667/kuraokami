@@ -11,6 +11,7 @@ kuraokami [--working-directory DIR] [--quick] [--shell] [-e コマンド 引数.
 kuraokami ctl <コマンド> [引数...]
 kuraokami agent-state <状態> [詳細]
 kuraokami claude-status [--install]
+kuraokami agy-status [--install]
 kuraokami --version | --help
 ```
 
@@ -86,6 +87,10 @@ kuraokami agent-state working "詳細"
 ### `kuraokami claude-status`
 
 Claude Code のステータスライン用のコマンドです。標準入力で受け取った JSON を `~/.cache/kuraokami/claude-status/<セッション ID>.json` に保存し、モデル・Effort・コンテキスト・プランの使用率を 1 行で出力します。`--install` を付けると `~/.claude/settings.json` に登録します（すでに `statusLine` があれば変更しません）。詳しくは [AI エージェント](#/agents)。
+
+### `kuraokami agy-status`
+
+Antigravity CLI（`agy`）用の同じコマンドです。`--install` で `~/.gemini/antigravity-cli/settings.json` に登録します。
 
 ## 詳解: 起動の内訳
 

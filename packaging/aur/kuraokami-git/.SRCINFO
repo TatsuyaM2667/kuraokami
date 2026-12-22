@@ -17,6 +17,7 @@ pkgbase = kuraokami-git
 	optdepends = fastfetch: system info in the first tab
 	optdepends = libnotify: desktop notifications (OSC 9/777, finished commands)
 	optdepends = xdg-utils: open links with Ctrl+click
+	optdepends = sqlite: opencode and Antigravity data in the agent panel
 	provides = kuraokami
 	conflicts = kuraokami
 	source = git+https://github.com/TatsuyaM2667/kuraokami.git

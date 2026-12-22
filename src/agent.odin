@@ -259,6 +259,7 @@ agent_tick :: proc() -> i32 {
 	agent_panel_tick()
 	ctl_check_waits(rows)
 	if cp.loading do return 1
+	if len(cp.typing) > 0 do return 20
 	// A working agent animates its tab icon (an orbiting dot): two steps a second, not every frame.
 	if working && tabbar_visible() {app.redraw = true; return 500}
 	return 1000 if active > 0 || len(app.ctl_waits) > 0 else -1

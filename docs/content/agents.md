@@ -37,7 +37,7 @@ agent-notify = true
 agent-commands = claude, opencode, agy, antigravity, codex, gemini, aider, cursor-agent, goose, amp, crush, qwen, kimi
 ```
 
-## 起動アニメーションと Claude Code の右パネル
+## 起動アニメーションと右パネル
 
 Claude Code・Codex・Gemini・opencode・Antigravity がペインで起動すると、そのペインに**起動アニメーション**を重ねます（約 5.4 秒。うち 2 秒ほどはあいさつ）。`claude -c` などで会話を再開したときも同じです。Claude Code では次のように進みます。
 
@@ -69,7 +69,7 @@ Claude Code・Codex・Gemini・opencode・Antigravity がペインで起動す�
 
 アニメーション中もキー入力はエージェントに届きます。何か打てばすぐに消えます。`animation = false` のときは出ません。
 
-フォーカスしているペインで Claude Code が動いている間は、ウィンドウの右に**パネル**が出ます。
+フォーカスしているペインで Claude Code・opencode・Antigravity（`agy`）のどれかが動いている間は、ウィンドウの右に**パネル**が出ます。
 
 | ページ | 内容 |
 |---|---|
@@ -86,7 +86,30 @@ agent-panel = true                 # 右パネル（Ctrl+Shift+G でサイドバ
 
 パネルの中身が画面の高さに収まらないときは、**マウスホイールでスクロール**できます（ページの切り替えボタンは固定）。右端の細い棒が今の位置です。タスクはモデルと Effort のすぐ下に出ます。
 
-### データの出どころ
+### opencode と Antigravity のパネル
+
+ページの構成は Claude Code と同じで、コマンドの一覧と色がそれぞれのものになります。違いは次のとおりです。
+
+| | opencode（2.x） | Antigravity（`agy`） |
+|---|---|---|
+| モデル | クリックで opencode 自身の一覧（`/models`）が開く | アカウントで使えるモデルの一覧から切り替え（`agy models` の結果。「その他…」で `/model` の画面） |
+| Effort | クリックで opencode 自身の一覧（`/variants`）が開く | 低・中・高・特大・最大から切り替え（モデルにない段階は `agy` がそう表示する） |
+| トークン | 入力・キャッシュ・出力・料金・コンテキスト | 入力・出力・コンテキスト |
+| プランの使用量 | なし（opencode の記録にない） | 枠ごとの使用率とリセットの時刻 |
+| 編集したファイル | あり | なし |
+| 履歴 | クリックで `/sessions` が開き、題名で絞り込まれる（Enter で切り替え） | クリックで `/resume <ID>` が入力欄に入る |
+
+**opencode** は `~/.local/share/opencode/opencode.db`（`XDG_DATA_HOME` があればその下）を**読み取り専用**で開きます。SQLite のライブラリ（`libsqlite3`）は、最初に必要になったときに読み込みます。入っていなければパネルの値が空になるだけです。毎秒の確認では、前回より後の応答だけを読みます。コンテキストの上限は、opencode が同じデータベースに持っているモデルの一覧から、別のスレッドで 1 回だけ取り出します。
+
+**Antigravity** のトークンと使用量は、ステータスライン用のコマンドで受け取ります。1 回だけ登録してください。
+
+```sh title="1 回だけ実行"
+kuraokami agy-status --install
+```
+
+`~/.gemini/antigravity-cli/settings.json` に `statusLine` を足します（元のファイルは `settings.json.kuraokami-backup` に残し、すでに別の `statusLine` があれば何も変えません）。受け取った JSON は、メールアドレスを除いてペインごとに `~/.cache/kuraokami/claude-status/agy-<ウィンドウ>-<ペイン>.json`（`0600`）に保存します。
+
+### Claude Code のデータの出どころ
 
 パネルは**Claude Code がもともと書いているファイルを読むだけ**です。Claude Code に何かを組み込んだり、通信を横取りしたりはしません。
 

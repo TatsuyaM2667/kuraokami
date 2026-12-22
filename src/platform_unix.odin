@@ -133,6 +133,16 @@ pty_cwd :: proc(t: ^Term) -> string {
 	return ""
 }
 
+// Current directory of the foreground job: after `cd dir && claude` the shell has not reported dir yet.
+pty_job_cwd :: proc(t: ^Term) -> string {
+	when ODIN_OS == .Linux {
+		buf: [4096]u8
+		n := readlink(fmt.ctprintf("/proc/%d/cwd", i32(posix.tcgetpgrp(posix.FD(t.pty.fd)))), &buf[0], len(buf))
+		if n > 0 do return strings.clone(string(buf[:n]), context.temp_allocator)
+	}
+	return ""
+}
+
 // Fire-and-forget helper process (notify-send, osascript). Arguments go to execvp as argv, never through a
 // shell. Double fork: the middle child exits at once and is reaped here, the helper is adopted by init,
 // so finished helpers do not stay around as zombies for the life of the terminal.
