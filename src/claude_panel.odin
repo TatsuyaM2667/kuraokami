@@ -22,7 +22,7 @@ import sdl "vendor:sdl3"
 
 // ---------- launch animation ----------
 
-SPLASH_LEN :: 3.4 // seconds
+SPLASH_LEN :: 5.4 // seconds
 
 // Phase 0..1 (eased) of a step starting at start and lasting dur.
 @(private = "file")
@@ -117,7 +117,7 @@ draw_splash :: proc(n: ^Node) {
 	scissor(r.x, r.y, r.w, r.h)
 	defer {flush(list, fonts.atlas); scissor(0, 0, ren.width, ren.height)}
 
-	out := 1 - ph(s, 3.0, 0.4) // the whole overlay fades at the end
+	out := 1 - ph(s, SPLASH_LEN - 0.4, 0.4) // the whole overlay fades at the end
 	// Dark themes get a darker backdrop with bright ink, light themes a whiter one with dark ink.
 	light := light_bg()
 	bg := mix(cfg.bg, 0xFFFFFF if light else 0x000000, 0.35)
@@ -318,6 +318,9 @@ Claude_Panel :: struct {
 	files:          [dynamic]string,
 	set_model:      string, // from settings.json
 	set_effort:     string,
+	file_effort:    string, // what the settings files say
+	picked_effort:  string, // chosen in the panel; shown until Claude Code reports its own
+	picked_at:      time.Time,
 	next_check:     f64,
 	sessions:       []Claude_Session,
 	sessions_at:    f64,
@@ -329,6 +332,7 @@ Claude_Panel :: struct {
 	max_scroll:     f32,
 	view_top:       f32,
 	status:         Claude_Status, // from `kuraokami claude-status`
+	status_at:      time.Time, // when it was saved
 	status_on:      bool, // that command is registered in Claude Code's settings
 	sess_arena:     virtual.Arena, // sessions; reloaded as a whole
 }
@@ -418,7 +422,7 @@ jnum :: proc(o: json.Object, k: string) -> i64 {
 }
 
 @(private = "file")
-read_settings :: proc(path: string, model, effort: ^string) {
+read_settings :: proc(path: string, id: string, model, effort: ^string) {
 	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
 	if err != nil do return
 	v, jerr := json.parse_string(string(data), allocator = context.temp_allocator)
@@ -427,6 +431,10 @@ read_settings :: proc(path: string, model, effort: ^string) {
 	if !ok do return
 	if m := jstr(o, "model"); m != "" do model^ = m
 	if e := jstr(o, "effortLevel"); e != "" do effort^ = e
+	// /effort saves its level per model.
+	if ms, mok := o["modelSettings"].(json.Object); mok {
+		if m, iok := ms[id].(json.Object); iok do if e := jstr(m, "effortLevel"); e != "" do effort^ = e
+	}
 	if sl, sok := o["statusLine"].(json.Object); sok do cp.status_on = strings.contains(jstr(sl, "command"), "claude-status")
 }
 
@@ -448,9 +456,10 @@ transcripts :: proc() -> []os.File_Info {
 panel_refresh :: proc() {
 	model, effort: string
 	cp.status_on = false
-	read_settings(fmt.tprintf("%s/settings.json", claude_home()), &model, &effort)
-	read_settings(fmt.tprintf("%s/.claude/settings.json", cp.cwd), &model, &effort)
-	read_settings(fmt.tprintf("%s/.claude/settings.local.json", cp.cwd), &model, &effort)
+	id := model_id(cp.model if cp.model != "" else cp.set_model)
+	read_settings(fmt.tprintf("%s/settings.json", claude_home()), id, &model, &effort)
+	read_settings(fmt.tprintf("%s/.claude/settings.json", cp.cwd), id, &model, &effort)
+	read_settings(fmt.tprintf("%s/.claude/settings.local.json", cp.cwd), id, &model, &effort)
 	ts := transcripts()
 	// The session of this Claude Code: the newest transcript written since it started (/clear starts a new one).
 	if len(ts) > 0 && time.diff(cp.since, ts[0].modification_time) >= 0 && ts[0].fullpath != cp.path {
@@ -462,7 +471,15 @@ panel_refresh :: proc() {
 	}
 	if cp.page == 2 && app.now - cp.sessions_at > 5 do load_sessions(ts)
 	read_status()
-	if cp.status.effort != "" do effort = cp.status.effort // what the session really uses
+	if effort != cp.file_effort { 	// saved by a later /effort
+		keep(&cp.file_effort, effort)
+		cp.picked_effort = ""
+	}
+	if cp.status.effort != "" && time.diff(cp.picked_at, cp.status_at) > 0 {
+		effort = cp.status.effort // what the session really uses
+		cp.picked_effort = ""
+	}
+	if cp.picked_effort != "" do effort = cp.picked_effort
 	cp.status.effort = "" // temp memory
 	keep(&cp.set_model, model)
 	keep(&cp.set_effort, effort)
@@ -612,8 +629,59 @@ tokens_str :: proc(n: i64) -> string {
 
 // ---------- panel drawing ----------
 
-MODELS := [?][3]string{{"opus", "Opus", "深い推論"}, {"sonnet", "Sonnet", "日常の主力"}, {"haiku", "Haiku", "速くて軽い"}, {"fable", "Fable", "最も高性能"}}
-EFFORTS := [?][2]string{{"low", "素早い応答"}, {"medium", "バランス"}, {"high", "丁寧"}, {"xhigh", "さらに丁寧"}, {"max", "全力"}}
+// What /model takes: aliases that follow the newest release, then every version the Claude API serves
+// (platform.claude.com, "Model deprecations"; newest first within a family). "" opens Claude Code's own
+// picker, which also covers models released after this list.
+MODELS := [?][3]string {
+	{"default", "既定", "プランの標準"},
+	{"fable", "Fable", "最新・最も高性能"},
+	{"opus", "Opus", "最新・深い推論"},
+	{"sonnet", "Sonnet", "最新・日常の主力"},
+	{"haiku", "Haiku", "最新・速くて軽い"},
+	{"opusplan", "Opus Plan", "計画 Opus・実行 Sonnet"},
+	{"claude-fable-5-2", "Fable 5.2", ""},
+	{"claude-fable-5-1", "Fable 5.1", ""},
+	{"claude-fable-5", "Fable 5", ""},
+	{"claude-opus-5-6", "Opus 5.6", ""},
+	{"claude-opus-5-5", "Opus 5.5", ""},
+	{"claude-opus-5", "Opus 5", ""},
+	{"claude-opus-4-8", "Opus 4.8", ""},
+	{"claude-opus-4-7", "Opus 4.7", ""},
+	{"claude-opus-4-6", "Opus 4.6", ""},
+	{"claude-opus-4-5", "Opus 4.5", "2027/1/22 終了"},
+	{"claude-sonnet-5-6", "Sonnet 5.6", ""},
+	{"claude-sonnet-5-5", "Sonnet 5.5", ""},
+	{"claude-sonnet-5", "Sonnet 5", ""},
+	{"claude-sonnet-4-6", "Sonnet 4.6", ""},
+	{"claude-haiku-5-5", "Haiku 5.5", ""},
+	{"claude-haiku-4-5", "Haiku 4.5", ""},
+	{"", "その他…", "Claude Code の一覧"},
+}
+EFFORTS := [?][3]string {
+	{"low", "低", "素早い応答"},
+	{"medium", "中", "バランス"},
+	{"high", "高", "丁寧"},
+	{"xhigh", "特大", "さらに丁寧"},
+	{"max", "最大", "全力・この会話だけ"},
+	{"auto", "自動", "モデルの標準"},
+}
+
+// "claude-opus-4-5-20251101", "claude-opus-4-6[1m]" -> the id without date or context size; an alias -> the
+// newest model of that family.
+model_id :: proc(name: string) -> string {
+	s := strings.trim_suffix(name, "[1m]")
+	if i := strings.last_index_byte(s, '-'); i >= 0 && len(s) - i == 9 && strings.trim_left(s[i + 1:], "0123456789") == "" do s = s[:i]
+	if s == "" || strings.has_prefix(s, "claude-") do return s
+	family := fmt.tprintf("claude-%s-", s)
+	for m in MODELS do if strings.has_prefix(m[0], family) do return m[0]
+	return s
+}
+
+effort_name :: proc(e: string) -> string {
+	for x in EFFORTS do if x[0] == e do return x[1]
+	return e if e != "" else "自動"
+}
+
 COMMANDS := [?][2]string {
 	{"/compact", "会話を要約して文脈を空ける"},
 	{"/clear", "新しい会話を始める"},
@@ -633,7 +701,7 @@ COMMANDS := [?][2]string {
 }
 
 effort_level :: proc(e: string) -> int {
-	for x, i in EFFORTS do if x[0] == e do return i + 1
+	for x, i in EFFORTS do if x[0] == e && e != "auto" do return i + 1
 	return 0
 }
 
@@ -699,7 +767,7 @@ draw_agent_panel :: proc(w, h: int) {
 		// Model and effort: a line each that opens a list of choices.
 		cur_model := cp.model if cp.model != "" else cp.set_model
 		lines := [2]string{"モデル", "Effort"}
-		vals := [2]string{pretty_model(cur_model), cp.set_effort if cp.set_effort != "" else "—"}
+		vals := [2]string{pretty_model(cur_model), effort_name(cp.set_effort)}
 		for i in 0 ..< 2 {
 			open := cp.menu == i + 1
 			hv := hover(x0, y, x1, y + row_h, mx, my)
@@ -715,11 +783,12 @@ draw_agent_panel :: proc(w, h: int) {
 			for k in 0 ..< n {
 				key, name, desc := "", "", ""
 				if i == 0 do key, name, desc = MODELS[k][0], MODELS[k][1], MODELS[k][2]
-				else do key, name, desc = EFFORTS[k][0], EFFORTS[k][0], EFFORTS[k][1]
-				sel := strings.contains(strings.to_lower(cur_model, context.temp_allocator), key) if i == 0 else cp.set_effort == key
+				else do key, name, desc = EFFORTS[k][0], EFFORTS[k][1], EFFORTS[k][2]
+				// The alias in the settings and the version it stands for are both marked.
+				sel := key != "" && (key == model_id(cur_model) || key == cp.set_model) if i == 0 else key == cp.set_effort || key == "auto" && cp.set_effort == ""
 				if hover(x0, y, x1, y + row_h, mx, my) || sel do rounded_rect(list, x0 + 4, y, x1 - 4, y + row_h, 7, fade(CLAUDE_ORANGE, 0.22) if sel else fade(cfg.fg, 0.08))
 				ix := x0 + cw
-				if i == 1 {signal_bars(list, ix, y + 8, uh - 4, k + 1, CLAUDE_ORANGE); ix += 28}
+				if i == 1 {signal_bars(list, ix, y + 8, uh - 4, effort_level(key), CLAUDE_ORANGE); ix += 28}
 				draw_ui_text(list, ix, y + 6, name, strong)
 				draw_ui_text(list, x1 - cw - ui_text_width(desc), y + 6, desc, dim)
 				hit(x0, y, x1, y + row_h, .Model if i == 0 else .Effort, key)
@@ -910,8 +979,15 @@ agent_panel_click :: proc(px, py: int) -> bool {
 			cp.page, cp.menu, cp.scroll = hh.n, 0, 0
 			if cp.page == 2 do cp.next_check, cp.sessions_at = 0, 0
 		case .Menu: cp.menu = 0 if cp.menu == hh.n else hh.n
-		case .Model: send(fmt.tprintf("/model %s\r", hh.arg)); cp.menu = 0; cp.next_check = app.now + 0.5
-		case .Effort: send(fmt.tprintf("/effort %s\r", hh.arg)); cp.menu = 0; cp.next_check = app.now + 0.5
+		case .Model:
+			send(fmt.tprintf("/model %s\r", hh.arg) if hh.arg != "" else "/model\r")
+			cp.menu, cp.scroll, cp.next_check = 0, 0, app.now + 0.5
+			if hh.arg != "" && hh.arg != "default" do keep(&cp.model, hh.arg) // the next answer confirms it
+		case .Effort:
+			send(fmt.tprintf("/effort %s\r", hh.arg))
+			cp.menu, cp.next_check = 0, app.now + 0.5
+			cp.picked_effort, cp.picked_at = hh.arg, time.now()
+			keep(&cp.set_effort, hh.arg)
 		case .Command: send(hh.arg)
 		case .Resume: send(fmt.tprintf("/resume %s", hh.arg))
 		}
@@ -1064,9 +1140,11 @@ read_status :: proc() {
 	if cp.path == "" do return
 	id := strings.trim_suffix(cp.path[strings.last_index_byte(cp.path, '/') + 1:], ".jsonl")
 	if !valid_session_id(id) do return
-	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/%s.json", claude_status_dir(), id), context.temp_allocator)
+	path := fmt.tprintf("%s/%s.json", claude_status_dir(), id)
+	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
 	if err != nil || len(data) > 4 << 20 do return
 	cp.status, _ = parse_claude_status(string(data))
+	cp.status_at, _ = os.modification_time_by_path(path)
 }
 
 // "14:30" today, "12/27 10:00" otherwise.

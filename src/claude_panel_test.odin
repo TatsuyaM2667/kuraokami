@@ -10,6 +10,13 @@ test_claude_panel_transcript :: proc(t: ^testing.T) {
 	testing.expect_value(t, pretty_model("claude-opus-5-6"), "Opus 5.6")
 	testing.expect_value(t, pretty_model("claude-sonnet-4-5-20250929"), "Sonnet 4.5")
 	testing.expect_value(t, pretty_model("haiku"), "Haiku")
+	testing.expect_value(t, model_id("opus"), "claude-opus-5-6")
+	testing.expect_value(t, model_id("claude-opus-5"), "claude-opus-5")
+	testing.expect_value(t, model_id("claude-opus-4-5-20251101"), "claude-opus-4-5")
+	testing.expect_value(t, model_id("claude-sonnet-4-6[1m]"), "claude-sonnet-4-6")
+	testing.expect_value(t, model_id(""), "")
+	testing.expect_value(t, effort_level("max"), 5)
+	testing.expect_value(t, effort_level("auto"), 0)
 	testing.expect_value(t, tokens_str(1234), "1.2k")
 	testing.expect_value(t, tokens_str(2_500_000), "2.50M")
 
