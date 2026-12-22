@@ -1,7 +1,6 @@
 package kuraokami
 
-// AI agents, dressed up: a launch animation when Claude Code, opencode or Antigravity starts in a pane,
-// and a panel on the right for the focused Claude Code pane (model, effort, tokens, context, tasks, edited files, commands, past
+// AI agents, dressed up: a launch animation when an AI agent starts in a pane, and a panel on the right for the focused Claude Code pane (model, effort, tokens, context, tasks, edited files, commands, past
 // sessions). Everything the panel shows comes from files Claude Code already writes:
 //   ~/.claude/projects/<cwd with non-alphanumerics as '-'>/<session>.jsonl   the transcript
 //   ~/.claude/settings.json, <cwd>/.claude/settings(.local).json            model / effortLevel
@@ -12,6 +11,7 @@ import "core:c"
 import "core:c/libc"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
@@ -48,15 +48,36 @@ glow :: proc(list: ^[dynamic]Vertex, c: [2]f32, r: f32, col: [4]u8) {
 	}
 }
 
-SPLASH_KINDS :: bit_set[Agent_Kind]{.Claude, .Opencode, .Antigravity}
+SPLASH_KINDS :: bit_set[Agent_Kind]{.Claude, .Opencode, .Antigravity, .Codex, .Gemini}
 
-// The logo, drawn up to g (0..1).
+// The logo, drawn up to g (0..1), in the way that suits it.
 @(private = "file")
 splash_mark :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, c: [2]f32, r, g, a: f32) {
+	if g >= 1 {
+		draw_logo(list, kind, c, r, a)
+		return
+	}
 	#partial switch kind {
-	case .Opencode: draw_opencode_frame(list, c, r * 0.8, g, a)
-	case .Antigravity: draw_antigravity_arch(list, c + {0, (1 - g) * r * 1.5}, r, g, a) // floats up as it grows
-	case: draw_claude_burst(list, c, r * g, (1 - g) * -90, a)
+	case .Opencode:
+		// The mark is 4 x 5 squares: around the frame from the upper left, then the shadow from below.
+		order := [16][3]int { 	// x, y, width
+			{0, 0, 1}, {1, 0, 1}, {2, 0, 1}, {3, 0, 1}, {3, 1, 1}, {3, 2, 1}, {3, 3, 1}, {3, 4, 1},
+			{2, 4, 1}, {1, 4, 1}, {0, 4, 1}, {0, 3, 1}, {0, 2, 1}, {0, 1, 1}, {1, 3, 2}, {1, 2, 2},
+		}
+		for q, k in order {
+			x, y := (4.5 + 4 * f32(q[0])) / 25, (2.5 + 4 * f32(q[1])) / 25
+			draw_logo(list, kind, c, r, a * clamp(g * 17 - f32(k), 0, 1), cut = {x, y, x + 0.16 * f32(q[2]), y + 0.16})
+		}
+	case .Antigravity:
+		draw_logo(list, kind, c + {0, (1 - g) * r * 1.5}, r, a, cut = {0, 1 - g, 1, 1}) // grows from its feet and floats up
+	case .Codex:
+		draw_logo(list, kind, c, r, a, cut = {0, 0, g, 1}) // typed out behind a cursor
+		x := c.x - r + 2 * r * g
+		quad(list, x, c.y - r, x + max(r * 0.12, 2), c.y + r, fade(cfg.fg, a))
+	case .Gemini:
+		draw_logo(list, kind, c, r, a, (1 - g) * 180, g)
+	case:
+		draw_logo(list, kind, c, r, a, (1 - g) * -90, g)
 	}
 }
 
@@ -72,13 +93,20 @@ OPENCODE_PIXELS := [8][7]u8 {
 	{0, 15, 9, 15, 8, 15, 0}, // e
 }
 
+// The faint squares inside those letters.
+OPENCODE_SHADOW := [8][7]u8 {
+	{3 = 6, 4 = 6}, {3 = 6, 4 = 6}, {4 = 7}, {3 = 6, 4 = 6, 5 = 6}, {3 = 7, 4 = 7}, {3 = 6, 4 = 6}, {3 = 6, 4 = 6}, {4 = 7},
+}
+
 // Wipe -> the logo draws itself -> its name appears beside it -> particles -> greeting -> fade.
 draw_splash :: proc(n: ^Node) {
 	kind := n.splash_kind
 	title, accent := "Claude Code", u32(CLAUDE_ORANGE)
 	#partial switch kind {
 	case .Opencode: title, accent = "opencode", OPENCODE_PEACH
-	case .Antigravity: title, accent = "Antigravity", ANTIGRAVITY_BLUE
+	case .Antigravity: title, accent = "Antigravity", GEMINI_BLUE
+	case .Codex: title, accent = "Codex", CODEX_BLUE
+	case .Gemini: title, accent = "Gemini", GEMINI_BLUE
 	}
 	s := f32(app.now - n.splash)
 	r := n.rect
@@ -101,6 +129,23 @@ draw_splash :: proc(n: ^Node) {
 				if q > 0 do quad(list, bx, by, min(bx + b, x1), min(by + b, y1), rgba(accent if q < 0.12 else bg))
 			}
 		}
+	} else if s < 0.45 && kind == .Codex {
+		// The backdrop opens up and down from the middle like a screen turning on, between two bright edges.
+		h := ph(s, 0, 0.45) * (y1 - y0) / 2 * 1.1
+		e := (y1 - y0) * 0.05
+		quad(list, x0, c.y - h, x1, c.y + h, rgba(bg))
+		quad(list, x0, c.y - h - e, x1, c.y - h, rgba(0xB1A7FF))
+		quad(list, x0, c.y + h, x1, c.y + h + e, rgba(0x3941FF))
+	} else if s < 0.45 && kind == .Gemini {
+		// An iris in Google's colors opens from the center, the backdrop inside it.
+		half := [2]f32{x1 - x0, y1 - y0} / 2
+		f := s / 0.45 * math.sqrt(half.x * half.x + half.y * half.y) * 1.27 // the inside reaches the corners at the end
+		for k in 0 ..< 72 {
+			d0, d1 := f32(k) * 5, f32(k + 1) * 5
+			rim := rgba(google_color(abs(f32(k) / 36 - 1)))
+			tri(list, c, polar(c, f, d0), polar(c, f, d1), rim)
+			tri(list, c, polar(c, f * 0.8, d0), polar(c, f * 0.8, d1), rgba(bg))
+		}
 	} else if s < 0.45 {
 		// A colored band leads, the dark backdrop follows: diagonally from the lower left, or straight up.
 		u := [2]f32{0, -1} if kind == .Antigravity else [2]f32{0.7071, -0.7071}
@@ -116,7 +161,7 @@ draw_splash :: proc(n: ^Node) {
 		}
 		strip(list, c, u, v, -half - 1, f - band, wide, rgba(bg))
 		if kind == .Antigravity {
-			for k in 0 ..< 4 do strip(list, c, u, v, f - band * f32(k + 1) / 4, f - band * f32(k) / 4, wide, rgba(antigravity_color(f32(k) / 3)))
+			for k in 0 ..< 4 do strip(list, c, u, v, f - band * f32(k + 1) / 4, f - band * f32(k) / 4, wide, rgba(google_color(f32(k) / 3)))
 		} else do strip(list, c, u, v, f - band, f, wide, rgba(accent))
 	} else do quad(list, x0, y0, x1, y1, fade(bg, out))
 
@@ -152,9 +197,12 @@ draw_splash :: proc(n: ^Node) {
 			for letter, i in OPENCODE_PIXELS {
 				a := clamp(shown - f32(i), 0, 1)
 				ink := fade(mix(cfg.fg, bg, 0.45) if i < 4 else mix(cfg.fg, 0xFFFFFF, 0.3), a * gone * out) // "open" dim, "code" bright
-				for bits, j in letter do for k in 0 ..< 4 do if a > 0 && bits & (8 >> uint(k)) != 0 {
+				for bits, j in letter do for k in 0 ..< 4 {
+					bit := u8(8) >> uint(k)
+					shade := OPENCODE_SHADOW[i][j] & bit != 0
+					if a <= 0 || !shade && bits & bit == 0 do continue
 					qx, qy := x + px * f32(i * 5 + k), c.y + px * (f32(j) - 3.5)
-					quad(list, qx, qy, qx + px, qy + px, ink)
+					quad(list, qx, qy, qx + px, qy + px, fade(cfg.fg, 0.25 * a * gone * out) if shade else ink)
 				}
 			}
 		} else do for ch, i in title {
@@ -180,7 +228,16 @@ draw_splash :: proc(n: ^Node) {
 			case .Antigravity:
 				t := f32(k) / 13
 				p := [2]f32{c.x + (t - 0.5) * total * 1.2, c.y + R - q * far * (0.5 + 0.1 * f32(k * 5 % 7))}
-				seg(list, p, p + {0, far * 0.06}, 2.5, fade(antigravity_color(t), (1 - q) * 0.9))
+				seg(list, p, p + {0, far * 0.06}, 2.5, fade(google_color(t), (1 - q) * 0.9))
+			case .Codex:
+				// Lines of text shooting off to both sides.
+				side := f32(1) if k % 2 == 0 else -1
+				p := [2]f32{c.x + side * (total * 0.3 + q * far * (0.6 + 0.1 * f32(k % 5))), c.y + (f32(k) - 6.5) * R * 0.3}
+				seg(list, p, p + {side * far * (0.06 + 0.03 * f32(k % 4)), 0}, 2.5, fade(mix(0xB1A7FF, 0x3941FF, f32(k) / 13), (1 - q) * 0.9))
+			case .Gemini:
+				// Small copies of the sparkle twinkle around.
+				tw := clamp(q * 1.6 - f32(k % 5) * 0.12, 0, 1)
+				draw_logo(list, kind, polar(c, R * 1.2 + far * (0.25 + 0.08 * f32(k % 7)), deg), R * 0.3, 1, 0, 4 * tw * (1 - tw))
 			case:
 				seg(list, polar(c, d, deg), polar(c, d + far * 0.12, deg), 1.5, fade(mix(accent, 0xFFFFFF, 0.4), (1 - q) * 0.8))
 			}
@@ -598,7 +655,7 @@ draw_agent_panel :: proc(w, h: int) {
 	card_bg := fade(cfg.fg, 0.06)
 
 	// Header: mark, name, folder.
-	draw_claude_burst(list, {x0 + uh * 0.4, y + uh / 2}, uh * 0.4, 0, 1)
+	draw_logo(list, .Claude, {x0 + uh * 0.4, y + uh / 2}, uh * 0.4, 1)
 	tx := x0 + uh * 1.1
 	tx += draw_ui_text(list, tx, y, "Claude Code", strong)
 	folder := cp.cwd[strings.last_index_byte(cp.cwd, '/') + 1:]

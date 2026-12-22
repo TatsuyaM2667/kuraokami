@@ -1,12 +1,13 @@
 package kuraokami
 
+import "core:image/png"
 import "core:math"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
 
-// Small icons for AI agents in the tab bar and the collapsed sidebar rail. They are drawn from simple
-// shapes in each tool's colors (no bitmap logos are shipped), plus a state badge: working agents get a
+// The logos of the AI agents (assets/logos), used in the tab bar, the collapsed sidebar rail and the
+// launch animations, plus a state badge: working agents get a
 // dot that circles the icon, two steps a second (agent_tick schedules the redraws).
 
 Agent_Kind :: enum u8 {Other, Claude, Gemini, Codex, Opencode, Antigravity}
@@ -52,99 +53,97 @@ disc :: proc(list: ^[dynamic]Vertex, c: [2]f32, r: f32, col: [4]u8) {
 	rounded_rect(list, c.x - r, c.y - r, c.x + r, c.y + r, r, col)
 }
 
+// 192 x 192 each. opencode's is white: it takes the foreground color, like its own site does.
+LOGO_PNG := #partial [Agent_Kind][]u8 {
+	.Claude      = #load("../assets/logos/claude.png"),
+	.Gemini      = #load("../assets/logos/gemini.png"),
+	.Codex       = #load("../assets/logos/codex.png"),
+	.Opencode    = #load("../assets/logos/opencode.png"),
+	.Antigravity = #load("../assets/logos/antigravity.png"),
+}
+
+// Box-filter src (sw x sh RGBA) down to n x n. Colors are weighted by alpha, and transparent pixels take
+// the average color, so neither shrinking nor the GPU's filtering darkens the edges.
+logo_shrink :: proc(src: []u8, sw, sh, n: int) -> []u8 {
+	out := make([]u8, n * n * 4, context.temp_allocator)
+	total: [4]int
+	for y in 0 ..< n do for x in 0 ..< n {
+		sum: [4]int // premultiplied rgb, alpha
+		cnt := 0
+		for sy in y * sh / n ..< max((y + 1) * sh / n, y * sh / n + 1) do for sx in x * sw / n ..< max((x + 1) * sw / n, x * sw / n + 1) {
+			p := src[(sy * sw + sx) * 4:]
+			a := int(p[3])
+			sum += {int(p[0]) * a, int(p[1]) * a, int(p[2]) * a, a}
+			cnt += 1
+		}
+		total += sum
+		o := out[(y * n + x) * 4:]
+		if sum[3] > 0 do for k in 0 ..< 3 do o[k] = u8(sum[k] / sum[3])
+		o[3] = u8(sum[3] / cnt)
+	}
+	if total[3] > 0 do for i in 0 ..< n * n do if out[i * 4 + 3] == 0 do for k in 0 ..< 3 do out[i * 4 + k] = u8(total[k] / total[3])
+	return out
+}
+
+// The logo at n x n pixels, cached in the glyph atlas.
+logo_glyph :: proc(kind: Agent_Kind, n: int) -> Glyph {
+	key := u64(0xFFFFFF00 | u32(kind)) << 32 | u64(n) // no font face has such an index
+	if g, ok := fonts.glyphs[key]; ok do return g
+	g: Glyph
+	if img, err := png.load_from_bytes(LOGO_PNG[kind], {.alpha_add_if_missing}, context.temp_allocator); err == nil && img.channels == 4 && img.depth == 8 {
+		uv, fits := atlas_put(logo_shrink(img.pixels[:], img.width, img.height, n), n, n)
+		if !fits do return g
+		g = {u0 = uv[0], v0 = uv[1], u1 = uv[2], v1 = uv[3], w = f32(n), h = f32(n), color = kind != .Opencode, ok = true}
+	}
+	fonts.glyphs[key] = g
+	return g
+}
+
+// The logo in a box of half-size r around c. rot (degrees) and scale move the finished bitmap, and cut
+// {x0, y0, x1, y1} (0..1) shows only that part of it, so an animation needs one bitmap, not one per frame.
+draw_logo :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, c: [2]f32, r, a: f32, rot: f32 = 0, scale: f32 = 1, cut := [4]f32{0, 0, 1, 1}) {
+	n := int(2 * r + 0.5)
+	if n < 1 || a <= 0 do return
+	g := logo_glyph(kind, n)
+	if !g.ok do return
+	o := c
+	if rot == 0 && scale == 1 do o = {math.round(c.x - g.w / 2), math.round(c.y - g.h / 2)} + g.w / 2 // sharp: texels on pixels
+	alpha := u8(clamp(a, 0, 1) * 255)
+	col := [4]u8{255, 255, 255, alpha} if g.color else rgba(cfg.fg, alpha)
+	sn, cs := math.sincos(rot * math.PI / 180)
+	v: [4]Vertex
+	for &p, i in v {
+		fx, fy := cut[0] if i == 0 || i == 3 else cut[2], cut[1] if i < 2 else cut[3]
+		d := [2]f32{fx - 0.5, fy - 0.5} * g.w * scale
+		p = {o.x + d.x * cs - d.y * sn, o.y + d.x * sn + d.y * cs, g.u0 + (g.u1 - g.u0) * fx, g.v0 + (g.v1 - g.v0) * fy, col, 2 if g.color else 1}
+	}
+	append(list, v[0], v[1], v[2], v[0], v[2], v[3])
+}
+
 // Draw the icon of an agent centered at c with radius r. a is the opacity (0..1).
 draw_agent_mark :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, initial: rune, c: [2]f32, r: f32, a: f32) {
-	col :: proc(rgb: u32, a: f32) -> [4]u8 {return rgba(rgb, u8(clamp(a, 0, 1) * 255))}
-	switch kind {
-	case .Claude:
-		draw_claude_burst(list, c, r, 0, a)
-	case .Gemini:
-		// A four-pointed sparkle.
-		w := r * 0.26
-		for k in 0 ..< 4 {
-			tip := polar(c, r, f32(k) * 90 - 90)
-			tri(list, c, tip, polar(c, w, f32(k) * 90 - 45), col(0x5B8DEF, a))
-			tri(list, c, tip, polar(c, w, f32(k) * 90 - 135), col(0x5B8DEF, a))
-		}
-	case .Codex:
-		// A hexagon ring.
-		for k in 0 ..< 6 {
-			seg(list, polar(c, r * 0.86, f32(k) * 60 - 90), polar(c, r * 0.86, f32(k + 1) * 60 - 90), r * 0.22, col(cfg.fg, a))
-			disc(list, polar(c, r * 0.86, f32(k) * 60 - 90), r * 0.11, col(cfg.fg, a)) // round the corners
-		}
-	case .Opencode:
-		draw_opencode_frame(list, c, r, 1, a)
-	case .Antigravity:
-		draw_antigravity_arch(list, c, r, 1, a)
-	case .Other:
-		disc(list, c, r, col(cfg.fg, a * 0.18))
-		buf, n := utf8.encode_rune(initial)
-		s := string(buf[:n])
-		draw_ui_text(list, c.x - ui_text_width(s) / 2, c.y - f32(fonts.ui_h) / 2, s, col(cfg.fg, a))
+	if kind != .Other {
+		draw_logo(list, kind, c, r * 1.1, a)
+		return
 	}
+	col :: proc(rgb: u32, a: f32) -> [4]u8 {return rgba(rgb, u8(clamp(a, 0, 1) * 255))}
+	disc(list, c, r, col(cfg.fg, a * 0.18))
+	buf, n := utf8.encode_rune(initial)
+	s := string(buf[:n])
+	draw_ui_text(list, c.x - ui_text_width(s) / 2, c.y - f32(fonts.ui_h) / 2, s, col(cfg.fg, a))
 }
 
 CLAUDE_ORANGE :: 0xD97757
-
-// A burst of rays, alternating long and short, turned by rot degrees.
-draw_claude_burst :: proc(list: ^[dynamic]Vertex, c: [2]f32, r, rot, a: f32) {
-	for k in 0 ..< 12 {
-		outer := r if k % 2 == 0 else r * 0.72
-		deg := f32(k) * 30 - 90 + rot
-		seg(list, polar(c, r * 0.22, deg), polar(c, outer, deg), r * 0.2, rgba(CLAUDE_ORANGE, u8(clamp(a, 0, 1) * 255)))
-	}
-}
-
 OPENCODE_PEACH :: 0xFAB283
+CODEX_BLUE :: 0x7A9DFF
+GEMINI_BLUE :: 0x3186FF
 
-// A tall square-cornered frame with its lower half filled. g (0..1) draws it: the outline in one stroke
-// from the upper left, then the fill rises.
-draw_opencode_frame :: proc(list: ^[dynamic]Vertex, c: [2]f32, r, g, a: f32) {
-	w := max(r * 0.36, 1)
-	x0, y0, x1, y1 := c.x - r * 0.8, c.y - r, c.x + r * 0.8, c.y + r
-	ink := rgba(cfg.fg, u8(clamp(a, 0, 1) * 255))
-	part :: proc(g: f32, k: int) -> f32 {return clamp(g * 5 - f32(k), 0, 1)} // four sides, then the fill
-	// The sides meet without overlapping, so a fading frame has no darker corners.
-	if p := part(g, 0); p > 0 do quad(list, x0, y0, x0 + (x1 - x0) * p, y0 + w, ink)
-	if p := part(g, 1); p > 0 do quad(list, x1 - w, y0 + w, x1, y0 + w + (y1 - y0 - w) * p, ink)
-	if p := part(g, 2); p > 0 do quad(list, x1 - w - (x1 - w - x0) * p, y1 - w, x1 - w, y1, ink)
-	if p := part(g, 3); p > 0 do quad(list, x0, y1 - w - (y1 - y0 - 2 * w) * p, x0 + w, y1 - w, ink)
-	if p := part(g, 4); p > 0 do quad(list, x0 + w, y1 - w - (y1 - w - c.y) * p, x1 - w, y1 - w, rgba(OPENCODE_PEACH, u8(clamp(a, 0, 1) * 200)))
-}
-
-ANTIGRAVITY_BLUE :: 0x4285F4
-
-// Blue -> green -> yellow -> red, t in 0..1.
-antigravity_color :: proc(t: f32) -> u32 {
-	stops := [4]u32{ANTIGRAVITY_BLUE, 0x34A853, 0xFBBC04, 0xEA4335}
+// Google's blue -> green -> yellow -> red, t in 0..1.
+google_color :: proc(t: f32) -> u32 {
+	stops := [4]u32{GEMINI_BLUE, 0x08B962, 0xFBBC04, 0xF94543}
 	x := clamp(t, 0, 1) * 3
 	i := min(int(x), 2)
 	return mix(stops[i], stops[i + 1], x - f32(i))
-}
-
-// A rainbow arch. g (0..1) draws it: both legs grow from the feet and meet at the top.
-draw_antigravity_arch :: proc(list: ^[dynamic]Vertex, c: [2]f32, r, g, a: f32) {
-	if g <= 0 do return
-	N :: 16 // pieces per leg
-	at :: proc(c: [2]f32, r, u: f32) -> (inner, outer: [2]f32) { 	// u: -1 left foot, 0 top, 1 right foot
-		p := c + {u * r * 0.8, r * (1.55 * u * u - 0.72)}
-		t := [2]f32{0.8, 3.1 * u} // tangent
-		n := [2]f32{t.y, -t.x} / math.sqrt(t.x * t.x + t.y * t.y) * (r * (0.2 - 0.05 * abs(u)))
-		return p - n, p + n
-	}
-	for side in ([2]f32{-1, 1}) {
-		for k in 0 ..< N {
-			u0 := side * (1 - g * f32(k) / N)
-			u1 := side * (1 - g * f32(k + 1) / N)
-			i0, o0 := at(c, r, u0)
-			i1, o1 := at(c, r, u1)
-			// Pieces share their edge: no seams or double-blended joints while it fades.
-			ca := rgba(antigravity_color((u0 + 1) / 2), u8(clamp(a, 0, 1) * 255))
-			cb := rgba(antigravity_color((u1 + 1) / 2), u8(clamp(a, 0, 1) * 255))
-			append(list, Vertex{i0.x, i0.y, 0, 0, ca, 0}, Vertex{o0.x, o0.y, 0, 0, ca, 0}, Vertex{o1.x, o1.y, 0, 0, cb, 0})
-			append(list, Vertex{i0.x, i0.y, 0, 0, ca, 0}, Vertex{o1.x, o1.y, 0, 0, cb, 0}, Vertex{i1.x, i1.y, 0, 0, cb, 0})
-		}
-	}
 }
 
 // State badge at the icon's lower right, and for a working agent a dot circling the icon.

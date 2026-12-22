@@ -39,7 +39,7 @@ agent-commands = claude, opencode, agy, antigravity, codex, gemini, aider, curso
 
 ## 起動アニメーションと Claude Code の右パネル
 
-Claude Code・opencode・Antigravity がペインで起動すると、そのペインに**起動アニメーション**を重ねます（約 3.4 秒）。`claude -c` などで会話を再開したときも同じです。Claude Code では次のように進みます。
+Claude Code・Codex・Gemini・opencode・Antigravity がペインで起動すると、そのペインに**起動アニメーション**を重ねます（約 3.4 秒）。`claude -c` などで会話を再開したときも同じです。Claude Code では次のように進みます。
 
 1. オレンジの帯が左下から斜めに画面を横切り、暗い背景に切り替わる
 2. 中央に光の点が灯り、放射状のマークに開く（回りながら大きくなる）
@@ -47,16 +47,23 @@ Claude Code・opencode・Antigravity がペインで起動すると、そのペ�
 4. 光の筋が外へ飛び散りながら消え、「こんばんは、名前」のあいさつが出る（時刻で「おはようございます」「こんにちは」に変わる）
 5. 全体がフェードして Claude Code の画面が見える
 
-opencode と Antigravity は、同じ流れで色と動きが変わります。
+ほかのエージェントは、同じ流れで色と動きが変わります。
 
 | | opencode | Antigravity（`agy`） |
 |---|---|---|
 | 切り替わり | ピーチ色のブロックが左から順に反転する | 4 色の帯が下からせり上がる |
-| ロゴ | 四角い枠を一筆で描き、下半分が満ちる | 虹色のアーチが両足から伸び、浮かび上がる |
+| ロゴ | 四角い枠を 1 マスずつ一周し、中の影が満ちる | 虹色のアーチが両足から伸び、浮かび上がる |
 | 名前 | ドット文字の「opencode」 | 「Antigravity」 |
 | 消え方 | ピクセルが散る | 4 色の粒子が昇る |
 
-ロゴは画像ではなく図形で描いた近似で、タブとサイドバーのアイコンにも同じものを使います。
+| | Codex | Gemini |
+|---|---|---|
+| 切り替わり | 中央から上下に、画面の電源が入るように開く | 虹色の円が中央から広がる |
+| ロゴ | カーソルが左から右へ動き、打ち込まれるように現れる | 回りながら大きくなる |
+| 名前 | 「Codex」 | 「Gemini」 |
+| 消え方 | 文字の行のような線が左右へ飛ぶ | 小さなロゴがまわりでまたたく |
+
+ロゴは各製品の実際のものです（`assets/logos`、実行ファイルに埋め込み）。タブとサイドバーのアイコンにも同じものを使います。opencode のロゴだけは単色なので、文字色に合わせて描きます。ロゴと製品名は各社の商標で、kuraokami は各社と提携していません。
 
 アニメーション中もキー入力はエージェントに届きます。何か打てばすぐに消えます。`animation = false` のときは出ません。
 
@@ -69,7 +76,7 @@ opencode と Antigravity は、同じ流れで色と動きが変わります。
 | 履歴 | このフォルダの過去のセッション（最初の発言、時刻、モデル）。クリックすると `/resume <id>` が入力欄に入る |
 
 ```ini title="設定"
-agent-splash = true                # 起動アニメーション（Claude Code・opencode・Antigravity）
+agent-splash = true                # 起動アニメーション（Claude Code・Codex・Gemini・opencode・Antigravity）
 agent-splash-name =                # あいさつの名前（空なら $USER）
 agent-splash-font = Noto Serif, DejaVu Serif, serif
 agent-panel = true                 # 右パネル（Ctrl+Shift+G でサイドバーと一緒に隠れる）

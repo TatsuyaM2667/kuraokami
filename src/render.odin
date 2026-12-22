@@ -212,6 +212,28 @@ face_for :: proc(cp: rune, style: int) -> int {
 	return idx
 }
 
+// Copy RGBA pixels into the atlas. Not ok when it is full: it grows and is rebuilt on the next frame.
+atlas_put :: proc(px: []u8, w, h: int) -> (uv: [4]f32, ok: bool) {
+	sz := fonts.atlas_size
+	if fonts.ax + w + 1 >= sz {
+		fonts.ax = 1
+		fonts.ay += fonts.arow + 1
+		fonts.arow = 0
+	}
+	if fonts.ay + h + 1 >= sz {
+		if fonts.atlas_size < 4096 do fonts.atlas_size *= 2
+		fonts.atlas_reset = true
+		return
+	}
+	gl.BindTexture(gl.TEXTURE_2D, fonts.atlas)
+	gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1)
+	gl.TexSubImage2D(gl.TEXTURE_2D, 0, i32(fonts.ax), i32(fonts.ay), i32(w), i32(h), gl.RGBA, gl.UNSIGNED_BYTE, raw_data(px))
+	uv = [4]f32{f32(fonts.ax), f32(fonts.ay), f32(fonts.ax + w), f32(fonts.ay + h)} / f32(sz)
+	fonts.ax += w + 1
+	fonts.arow = max(fonts.arow, h)
+	return uv, true
+}
+
 get_glyph :: proc(face: int, gid: u32) -> Glyph {
 	key := u64(face) << 32 | u64(gid)
 	if g, ok := fonts.glyphs[key]; ok do return g
@@ -237,18 +259,6 @@ get_glyph :: proc(face: int, gid: u32) -> Glyph {
 		0
 	if rendered do g.adv = adv * scale
 	if rendered && w > 0 && h > 0 {
-		sz := fonts.atlas_size
-		if fonts.ax + int(w) + 1 >= sz {
-			fonts.ax = 1
-			fonts.ay += fonts.arow + 1
-			fonts.arow = 0
-		}
-		if fonts.ay + int(h) + 1 >= sz {
-			// Full: grow (up to 4096) and rebuild on the next frame.
-			if fonts.atlas_size < 4096 do fonts.atlas_size *= 2
-			fonts.atlas_reset = true
-			return g
-		}
 		px := make([]u8, int(w) * int(h) * 4, context.temp_allocator)
 		for y in 0 ..< int(h) {
 			src := buf[y * int(pitch):]
@@ -267,25 +277,13 @@ get_glyph :: proc(face: int, gid: u32) -> Glyph {
 				}
 			}
 		}
-		gl.BindTexture(gl.TEXTURE_2D, fonts.atlas)
-		gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1)
-		gl.TexSubImage2D(
-			gl.TEXTURE_2D,
-			0,
-			i32(fonts.ax),
-			i32(fonts.ay),
-			w,
-			h,
-			gl.RGBA,
-			gl.UNSIGNED_BYTE,
-			raw_data(px),
-		)
-		fs := f32(sz)
+		uv, fits := atlas_put(px, int(w), int(h))
+		if !fits do return g
 		g = Glyph {
-			u0    = f32(fonts.ax) / fs,
-			v0    = f32(fonts.ay) / fs,
-			u1    = f32(fonts.ax + int(w)) / fs,
-			v1    = f32(fonts.ay + int(h)) / fs,
+			u0    = uv[0],
+			v0    = uv[1],
+			u1    = uv[2],
+			v1    = uv[3],
 			w     = f32(w) * scale,
 			h     = f32(h) * scale,
 			left  = f32(left) * scale,
@@ -299,8 +297,6 @@ get_glyph :: proc(face: int, gid: u32) -> Glyph {
 			k := f32(fonts.cell_h) / g.h
 			g.w *= k; g.h *= k; g.left *= k; g.top *= k; g.adv *= k
 		}
-		fonts.ax += int(w) + 1
-		fonts.arow = max(fonts.arow, int(h))
 	}
 	fonts.glyphs[key] = g
 	return g

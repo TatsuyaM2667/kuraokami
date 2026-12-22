@@ -1,5 +1,6 @@
 package kuraokami
 
+import "core:image/png"
 import "core:mem/virtual"
 import "core:testing"
 
@@ -55,4 +56,22 @@ test_claude_status :: proc(t: ^testing.T) {
 	// Before the first answer (or on an API key plan) there is no rate_limits object.
 	st2, _ := parse_claude_status(`{"session_id":"abc","model":{"display_name":"Opus"}}`)
 	testing.expect(t, st2.ok && !st2.five.ok && !st2.week.ok)
+}
+
+@(test)
+test_agent_logos :: proc(t: ^testing.T) {
+	for kind in SPLASH_KINDS {
+		img, err := png.load_from_bytes(LOGO_PNG[kind], {.alpha_add_if_missing}, context.temp_allocator)
+		testing.expectf(t, err == nil, "%v: %v", kind, err)
+		if err != nil do continue
+		testing.expect(t, img.channels == 4 && img.depth == 8)
+		small := logo_shrink(img.pixels[:], img.width, img.height, 17)
+		covered := 0
+		for i in 0 ..< 17 * 17 do if small[i * 4 + 3] > 128 do covered += 1
+		testing.expectf(t, covered > 40 && covered < 250, "%v covers %d of 289 pixels", kind, covered)
+	}
+	// Half transparent black next to opaque red: the red must not darken.
+	px := [?]u8{255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0}
+	one := logo_shrink(px[:], 2, 2, 1)
+	testing.expect_value(t, [4]u8{one[0], one[1], one[2], one[3]}, [4]u8{255, 0, 0, 127})
 }

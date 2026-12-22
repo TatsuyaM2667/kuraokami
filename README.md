@@ -166,6 +166,8 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib"   # テスト
 
 [GPL-3.0-or-later](LICENSE) です。同梱の `third_party/kbts`（kb_text_shape: zlib、Odin バインディング: BSD-3）は元のライセンスに従います。
 
+`assets/logos` の AI エージェントのロゴは、それを表すためにだけ使っています。GPL の対象ではなく、各社の商標です（Claude: Anthropic、Codex: OpenAI、Gemini / Antigravity: Google、opencode: opencode）。kuraokami は各社と提携していません。画像は [lobe-icons](https://github.com/lobehub/lobe-icons)（MIT）と [opencode](https://github.com/sst/opencode)（MIT）の SVG から作りました。
+
 使っているライブラリ: [SDL3](https://libsdl.org/)（zlib）、[FreeType](https://freetype.org/)（FTL / GPLv2）、[fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/)（MIT 系）、[kb_text_shape](https://github.com/JimmyLefevre/kb)（zlib）、[Odin の標準ライブラリ](https://odin-lang.org/)（zlib）。
 
 組み込みのテーマは [Tokyo Night](https://github.com/folke/tokyonight.nvim)、[Catppuccin](https://github.com/catppuccin/catppuccin)、[Dracula](https://draculatheme.com/)、[Gruvbox](https://github.com/morhetz/gruvbox)、[Nord](https://www.nordtheme.com/)、[Solarized](https://ethanschoonover.com/solarized/) の配色に基づいています。
