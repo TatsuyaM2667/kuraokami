@@ -278,7 +278,7 @@ draw_agent_sidebar :: proc(w, h: int) {
 	cw := f32(fonts.cell_w)
 	uh := f32(fonts.ui_h)
 	alpha :: proc(c: u32, a: f32) -> [4]u8 {return rgba(c, u8(clamp(a, 0, 1) * 255))}
-	quad(&ren.ov, 0, top, sw, f32(h), alpha(0x000000, 0.22))
+	quad(&ren.ov, 0, top, sw, f32(h), shade(0.22))
 	quad(&ren.ov, sw - 1, top, sw, f32(h), alpha(cfg.fg, 0.08))
 	rows := collect_agents()
 	mx, my := app.mouse_px.x, app.mouse_px.y

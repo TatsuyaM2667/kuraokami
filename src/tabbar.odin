@@ -72,7 +72,7 @@ draw_tabbar :: proc(w: int) {
 	accent := cfg.cursor
 	alpha :: proc(c: u32, a: f32) -> [4]u8 {return rgba(c, u8(clamp(a, 0, 1) * 255))}
 	// A faint darkening behind the bar and a hairline where it meets the content.
-	quad(&ren.ov, 0, 0, f32(w), H, alpha(0x000000, 0.18))
+	quad(&ren.ov, 0, 0, f32(w), H, shade(0.18))
 	quad(&ren.ov, 0, H - 1, f32(w), H, alpha(fgc, 0.06))
 	top := f32(4)
 	uh := f32(fonts.ui_h)

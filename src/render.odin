@@ -522,6 +522,14 @@ in_selection :: proc(s: ^Selection, abs: i64, x: int) -> bool {
 	return true
 }
 
+light_bg :: proc() -> bool {
+	c := rgba(cfg.bg)
+	return int(c[0]) * 299 + int(c[1]) * 587 + int(c[2]) * 114 > 128 * 1000
+}
+
+// Opacity of the black tint behind the bars and panels: a light background turns muddy gray much sooner.
+shade :: proc(a: f32) -> [4]u8 {return rgba(0x000000, u8((a * 0.25 if light_bg() else a) * 255))}
+
 mix :: proc(a, b: u32, t: f32) -> u32 {
 	ca, cb := rgba(a), rgba(b)
 	r := u32(f32(ca[0]) * (1 - t) + f32(cb[0]) * t)

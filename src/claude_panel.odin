@@ -118,7 +118,11 @@ draw_splash :: proc(n: ^Node) {
 	defer {flush(list, fonts.atlas); scissor(0, 0, ren.width, ren.height)}
 
 	out := 1 - ph(s, 3.0, 0.4) // the whole overlay fades at the end
-	bg := mix(cfg.bg, 0x000000, 0.35)
+	// Dark themes get a darker backdrop with bright ink, light themes a whiter one with dark ink.
+	light := light_bg()
+	bg := mix(cfg.bg, 0xFFFFFF if light else 0x000000, 0.35)
+	ink_end := u32(0x000000 if light else 0xFFFFFF)
+	accent_ink := mix(accent, 0x000000, 0.35) if light else accent // readable as text and thin lines
 	if s < 0.45 && kind == .Opencode {
 		// Blocks flip in from the left, each a little early or late: peach first, then the backdrop.
 		b := f32(fonts.cell_h) * 2
@@ -196,7 +200,7 @@ draw_splash :: proc(n: ^Node) {
 		if kind == .Opencode {
 			for letter, i in OPENCODE_PIXELS {
 				a := clamp(shown - f32(i), 0, 1)
-				ink := fade(mix(cfg.fg, bg, 0.45) if i < 4 else mix(cfg.fg, 0xFFFFFF, 0.3), a * gone * out) // "open" dim, "code" bright
+				ink := fade(mix(cfg.fg, bg, 0.45) if i < 4 else mix(cfg.fg, ink_end, 0.3), a * gone * out) // "open" dim, "code" strong
 				for bits, j in letter do for k in 0 ..< 4 {
 					bit := u8(8) >> uint(k)
 					shade := OPENCODE_SHADOW[i][j] & bit != 0
@@ -208,7 +212,7 @@ draw_splash :: proc(n: ^Node) {
 		} else do for ch, i in title {
 			a := clamp(shown - f32(i), 0, 1)
 			g := face_glyph(fonts.title_face, ch)
-			if a > 0 do glyph_at(list, g, x, base, fade(mix(cfg.fg, 0xFFFFFF, 0.3), a * gone * out))
+			if a > 0 do glyph_at(list, g, x, base, fade(mix(cfg.fg, ink_end, 0.3), a * gone * out))
 			x += g.adv
 		}
 	}
@@ -224,7 +228,7 @@ draw_splash :: proc(n: ^Node) {
 			case .Opencode:
 				p := polar(c, d, deg)
 				p = {f32(int(p.x / px)) * px, f32(int(p.y / px)) * px} // stays on the pixel grid
-				quad(list, p.x, p.y, p.x + px, p.y + px, fade(accent if k % 2 == 0 else cfg.fg, (1 - q) * 0.8))
+				quad(list, p.x, p.y, p.x + px, p.y + px, fade(accent_ink if k % 2 == 0 else cfg.fg, (1 - q) * 0.8))
 			case .Antigravity:
 				t := f32(k) / 13
 				p := [2]f32{c.x + (t - 0.5) * total * 1.2, c.y + R - q * far * (0.5 + 0.1 * f32(k * 5 % 7))}
@@ -239,7 +243,7 @@ draw_splash :: proc(n: ^Node) {
 				tw := clamp(q * 1.6 - f32(k % 5) * 0.12, 0, 1)
 				draw_logo(list, kind, polar(c, R * 1.2 + far * (0.25 + 0.08 * f32(k % 7)), deg), R * 0.3, 1, 0, 4 * tw * (1 - tw))
 			case:
-				seg(list, polar(c, d, deg), polar(c, d + far * 0.12, deg), 1.5, fade(mix(accent, 0xFFFFFF, 0.4), (1 - q) * 0.8))
+				seg(list, polar(c, d, deg), polar(c, d + far * 0.12, deg), 1.5, fade(mix(accent, ink_end, 0.4), (1 - q) * 0.8))
 			}
 		}
 	}
@@ -256,7 +260,7 @@ draw_splash :: proc(n: ^Node) {
 		splash_mark(list, kind, {x + mr, y + uh / 2}, mr, 1, a)
 		x += mr * 2 + uh * 0.5
 		x += draw_ui_text(list, x, y, greet, fade(cfg.fg, a))
-		draw_ui_text(list, x, y, name, fade(accent, a))
+		draw_ui_text(list, x, y, name, fade(accent_ink, a))
 	}
 }
 
@@ -644,13 +648,13 @@ draw_agent_panel :: proc(w, h: int) {
 	X0, X1 := f32(w) - pw, f32(w)
 	top := f32(app.tabbar_h)
 	mx, my := app.mouse_px.x, app.mouse_px.y
-	quad(list, X0, top, X1, f32(h), fade(0x000000, 0.22))
+	quad(list, X0, top, X1, f32(h), shade(0.22))
 	quad(list, X0, top, X0 + 1, f32(h), fade(cfg.fg, 0.08))
 	x0, x1 := X0 + cw, X1 - cw
 	y := top + 10
 	hover :: proc(a, b, c, d, mx, my: f32) -> bool {return mx >= a && mx < c && my >= b && my < d}
 	hit :: proc(a, b, c, d: f32, act: Panel_Act, arg := "", n := 0) {append(&cp.hits, Panel_Hit{a, b, c, d, act, arg, n})}
-	dim := fade(cfg.fg, 0.5)
+	dim := fade(cfg.fg, 0.7 if light_bg() else 0.5)
 	strong := fade(cfg.fg, 0.95)
 	card_bg := fade(cfg.fg, 0.06)
 
