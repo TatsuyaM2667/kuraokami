@@ -10,7 +10,7 @@
 | 種類 | 必要なもの | 何に使うか |
 |---|---|---|
 | ビルド | [Odin](https://odin-lang.org/)（dev-2026-11 以降） | kuraokami 本体のコンパイラ |
-| ビルド | [Zig](https://ziglang.org/)（無ければ `cc`） | 同梱のテキストシェーパー kb_text_shape（C）をビルドするための C コンパイラ |
+| ビルド | [Zig](https://ziglang.org/)（無いとき、または失敗したときは `cc`） | 同梱のテキストシェーパー kb_text_shape（C）をビルドするための C コンパイラ |
 | ビルド | `clang` | Odin がリンクに使う |
 | 実行 | SDL3 | ウィンドウ、キーボード、IME、クリップボード |
 | 実行 | FreeType | フォントの文字を画像に変換（ラスタライズ） |
@@ -38,6 +38,9 @@ makepkg -si
 
 > [!NOTE]
 > PKGBUILD は Arch のリポジトリにある `odin` パッケージを使わず、kuraokami の開発に使っている Odin の公式リリース（dev-2026-11）をダウンロードして使います。Odin は標準ライブラリの API がまだ変わることがあるため、バージョンを固定してビルドの再現性を保つためです。
+
+> [!TIP]
+> `makepkg` が作るパッケージの版（`r115.d540276` など）は、AUR のページの表示より新しいことがあります。ビルドのときに、最新のコミットから付け直すためです。
 
 ## ソースからビルド（Linux / BSD / macOS 共通）
 
@@ -118,8 +121,8 @@ build.bat
 | 段階 | 入力 | 出力 | 設定 |
 |---|---|---|---|
 | C ライブラリ | `kb_text_shape.c`（単一ファイル） | `lib/kb_text_shape.a`（静的ライブラリ） | `-O2 -g0 -fPIC`。`-g0` は、zig cc が既定でデバッグ情報を付け、最終的なバイナリが約 600 KB 増えるのを防ぐため |
-| Odin | `src/*.odin`（1 パッケージ） | `kuraokami` | 1 つの翻訳単位として LLVM に渡す。パッケージ全体を見て最適化（関数のインライン化など）できる |
-| リンク | 上の 2 つ + SDL3、FreeType、fontconfig、libc | 実行ファイル（約 2.3 MB） | SDL3 などは動的リンク |
+| Odin | `src/*.odin`（1 パッケージ） | `kuraokami` | 1 つの翻訳単位として LLVM に渡す。パッケージ全体を見て最適化（関数のインライン化など）できる。リリースでは `-source-code-locations:filename` で、エラー表示用のソースの場所をファイル名だけにし、ビルドしたフォルダのパスを残さない |
+| リンク | 上の 2 つ + SDL3、FreeType、fontconfig、libc | 実行ファイル（約 2.4 MB） | SDL3 などは動的リンク |
 
 C ライブラリは、`kb_text_shape.h` が `.a` より新しいときだけ作り直します（`-nt`）。
 

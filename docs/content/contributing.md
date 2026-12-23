@@ -15,7 +15,7 @@ cd kuraokami
 odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456
 ```
 
-必要なのは Odin（dev-2026-11 以降）と、同梱の kb_text_shape をビルドするための C コンパイラ（Zig の `zig cc`、無ければ `cc`）だけです。**C++・Python・JVM は使いません**（プロジェクトの方針です）。
+必要なのは Odin（dev-2026-11 以降）と、同梱の kb_text_shape をビルドするための C コンパイラ（Zig の `zig cc`。無いとき、または失敗したときは `cc`）だけです。**C++・Python・JVM は使いません**（プロジェクトの方針です）。
 
 ## ソースの地図
 
@@ -27,10 +27,18 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCAT
 | `src/graphics.odin` | Kitty graphics、Sixel | [Kitty graphics と Sixel](#/graphics-protocol) |
 | `src/keys.odin` | キーバインド、Kitty キーボードプロトコル | [キーボード・IME](#/input) |
 | `src/agent.odin` | AI エージェントの検出、サイドバー、`ctl` | [AI エージェント](#/agents) |
+| `src/agent_data.odin` `claude_panel.odin` | 右パネルのデータと描画、起動アニメーション | [AI エージェント](#/agents) |
+| `src/marks.odin` | コマンドの成否の印、スクロールバー、出力の選択 | [シェル統合](#/shell) |
+| `src/hints.odin` `copy_mode.odin` | ヒント、コピーモード | [日常の操作](#/everyday) |
+| `src/triggers.odin` `record.odin` | トリガー、録画 | [日常の操作](#/everyday) |
+| `src/ssh.odin` | `kuraokami ssh` | [コマンドライン](#/cli) |
+| `src/session.odin` `detach.odin` | タブの復元、ウィンドウを閉じても動かし続ける | [日常の操作](#/everyday) |
+| `src/protocols.odin` `notes.odin` | 新しい端末プロトコル、通知（OSC 99） | [シーケンス](#/sequences) |
+| `src/cell_alloc.odin` `scrollback_pack.odin` | 行のメモリ、スクロールバックの圧縮 | [性能](#/performance) |
 | `src/config.odin` | 設定パーサ、テーマ | [設定リファレンス](#/config) |
 | `src/width.odin` | 文字幅の表 | [Unicode と文字幅](#/unicode) |
 | `src/platform_*.odin` | PTY、ソケット（OS ごと） | |
-| `src/term_test.odin` | テスト | |
+| `src/term_test.odin` `features_test.odin` `fuzz_test.odin` | テスト、ファジング | |
 
 ## 変更の作法
 
