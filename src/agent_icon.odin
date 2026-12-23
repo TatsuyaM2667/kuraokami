@@ -99,23 +99,22 @@ logo_glyph :: proc(kind: Agent_Kind, n: int) -> Glyph {
 	return g
 }
 
-// The logo in a box of half-size r around c. rot (degrees) and scale move the finished bitmap, and cut
+// The logo in a box of half-size r around c. scale stretches the finished bitmap, and cut
 // {x0, y0, x1, y1} (0..1) shows only that part of it, so an animation needs one bitmap, not one per frame.
-draw_logo :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, c: [2]f32, r, a: f32, rot: f32 = 0, scale: f32 = 1, cut := [4]f32{0, 0, 1, 1}) {
+draw_logo :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, c: [2]f32, r, a: f32, scale := [2]f32{1, 1}, cut := [4]f32{0, 0, 1, 1}) {
 	n := int(2 * r + 0.5)
 	if n < 1 || a <= 0 do return
 	g := logo_glyph(kind, n)
 	if !g.ok do return
 	o := c
-	if rot == 0 && scale == 1 do o = {math.round(c.x - g.w / 2), math.round(c.y - g.h / 2)} + g.w / 2 // sharp: texels on pixels
+	if scale == {1, 1} do o = {math.round(c.x - g.w / 2), math.round(c.y - g.h / 2)} + g.w / 2 // sharp: texels on pixels
 	alpha := u8(clamp(a, 0, 1) * 255)
 	col := [4]u8{255, 255, 255, alpha} if g.color else rgba(cfg.fg, alpha)
-	sn, cs := math.sincos(rot * math.PI / 180)
 	v: [4]Vertex
 	for &p, i in v {
 		fx, fy := cut[0] if i == 0 || i == 3 else cut[2], cut[1] if i < 2 else cut[3]
 		d := [2]f32{fx - 0.5, fy - 0.5} * g.w * scale
-		p = {o.x + d.x * cs - d.y * sn, o.y + d.x * sn + d.y * cs, g.u0 + (g.u1 - g.u0) * fx, g.v0 + (g.v1 - g.v0) * fy, col, 2 if g.color else 1}
+		p = {o.x + d.x, o.y + d.y, g.u0 + (g.u1 - g.u0) * fx, g.v0 + (g.v1 - g.v0) * fy, col, 2 if g.color else 1}
 	}
 	append(list, v[0], v[1], v[2], v[0], v[2], v[3])
 }

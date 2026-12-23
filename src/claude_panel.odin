@@ -25,14 +25,12 @@ import sdl "vendor:sdl3"
 
 // ---------- launch animation ----------
 
-// Seconds from the start. The name gets time to be read: complete at NAME + NAME_IN, gone from HELLO on.
-SPLASH_LEN :: 9.2
-SPLASH_WIPE :: 0.9 // the backdrop is there
-SPLASH_LOGO :: 0.8 // the logo starts drawing itself
-SPLASH_LOGO_IN :: 1.7
-SPLASH_SLIDE :: 2.5 // it makes room for the name
-SPLASH_NAME :: 2.8
-SPLASH_NAME_IN :: 1.4
+// Seconds from the start. The name starts at SPLASH_NAME and can be read until SPLASH_HELLO.
+SPLASH_LEN :: 8.4
+SPLASH_WIPE :: 0.6 // the backdrop is there
+SPLASH_SLIDE :: 1.7 // the logo makes room for the name
+SPLASH_NAME := #partial [Agent_Kind]f32{.Claude = 2.1, .Opencode = 2.5, .Codex = 2.4, .Antigravity = 2.4}
+SPLASH_NAME_IN :: 1.1
 SPLASH_HELLO :: 6.1 // name out, greeting in
 
 // Phase 0..1 (eased) of a step starting at start and lasting dur.
@@ -66,36 +64,72 @@ glow :: proc(list: ^[dynamic]Vertex, c: [2]f32, r: f32, col: [4]u8) {
 	}
 }
 
-SPLASH_KINDS :: bit_set[Agent_Kind]{.Claude, .Opencode, .Antigravity, .Codex, .Gemini}
+SPLASH_KINDS :: bit_set[Agent_Kind]{.Claude, .Opencode, .Antigravity, .Codex}
 
-// The logo, drawn up to g (0..1), in the way that suits it.
+// The logo's entrance and rest at time s: c is its place, box the pane, a the opacity.
 @(private = "file")
-splash_mark :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, c: [2]f32, r, g, a: f32) {
-	if g >= 1 {
-		draw_logo(list, kind, c, r, a)
-		return
-	}
+splash_logo :: proc(list: ^[dynamic]Vertex, kind: Agent_Kind, c: [2]f32, r, a, s: f32, box: [4]f32, light: bool) {
+	w, h := box[2] - box[0], box[3] - box[1]
 	#partial switch kind {
-	case .Opencode:
-		// The mark is 4 x 5 squares: around the frame from the upper left, then the shadow from below.
-		order := [16][3]int { 	// x, y, width
-			{0, 0, 1}, {1, 0, 1}, {2, 0, 1}, {3, 0, 1}, {3, 1, 1}, {3, 2, 1}, {3, 3, 1}, {3, 4, 1},
-			{2, 4, 1}, {1, 4, 1}, {0, 4, 1}, {0, 3, 1}, {0, 2, 1}, {0, 1, 1}, {1, 3, 2}, {1, 2, 2},
+	case .Claude: // rays from outside the pane turn into the center and focus into the mark
+		far := math.sqrt(w * w + h * h) / 2
+		for k in 0 ..< 12 {
+			q := io(s, f32(k % 4) * 0.06, 1.12)
+			if q <= 0 || q >= 1 do continue
+			deg := f32(k) * 30 + 150 * (1 - q)
+			d := far * (1 - q)
+			seg(list, polar(c, d, deg), polar(c, d + far * 0.35 * (1 - q) + r * 0.3, deg - 6 * (1 - q)), 1.5, fade(CLAUDE_ORANGE, a * min(q * 4, 1)))
 		}
+		if f := io(s, 0.9, 0.4) * (1 - io(s, 1.3, 0.7)); f > 0 {
+			white := u32(CLAUDE_ORANGE if light else 0xFFFFFF)
+			glow(list, c, r * 2.6, fade(white, 0.7 * f * a))
+			glow(list, c, r * 1.1, fade(white, 0.9 * f * a))
+		}
+		q := ph(s, 1.2, 0.7)
+		if q >= 1 do draw_logo(list, kind, c, r, a)
+		else if q > 0 do draw_logo(list, kind, c, r, a * min(q * 2, 1), scale = 1.35 - 0.35 * q)
+	case .Opencode: // a window: the frame in one stroke, clockwise from the upper left, then gray rises in it like water
+		if s >= 1.6 {
+			draw_logo(list, kind, c, r, a)
+			return
+		}
+		g := clamp((s - 0.1) / 1.0, 0, 1) * 14 // the mark is 4 x 5 squares, 14 of them the frame
+		order := [14][2]f32{{0, 0}, {1, 0}, {2, 0}, {3, 0}, {3, 1}, {3, 2}, {3, 3}, {3, 4}, {2, 4}, {1, 4}, {0, 4}, {0, 3}, {0, 2}, {0, 1}}
 		for q, k in order {
-			x, y := (4.5 + 4 * f32(q[0])) / 25, (2.5 + 4 * f32(q[1])) / 25
-			draw_logo(list, kind, c, r, a * clamp(g * 17 - f32(k), 0, 1), cut = {x, y, x + 0.16 * f32(q[2]), y + 0.16})
+			f := clamp(g - f32(k), 0, 1)
+			if f <= 0 do break
+			x0, y0 := (4.5 + 4 * q.x) / 25, (2.5 + 4 * q.y) / 25
+			x1, y1 := x0 + 0.16, y0 + 0.16
+			switch {
+			case k < 4: x1 = x0 + 0.16 * f
+			case k < 8: y1 = y0 + 0.16 * f
+			case k < 11: x0 = x1 - 0.16 * f
+			case: y0 = y1 - 0.16 * f
+			}
+			draw_logo(list, kind, c, r, a, cut = {x0, y0, x1, y1})
 		}
-	case .Antigravity:
-		draw_logo(list, kind, c + {0, (1 - g) * r * 1.5}, r, a, cut = {0, 1 - g, 1, 1}) // grows from its feet and floats up
-	case .Codex:
-		draw_logo(list, kind, c, r, a, cut = {0, 0, g, 1}) // typed out behind a cursor
-		x := c.x - r + 2 * r * g
-		quad(list, x, c.y - r, x + max(r * 0.12, 2), c.y + r, fade(cfg.fg, a))
-	case .Gemini:
-		draw_logo(list, kind, c, r, a, (1 - g) * 180, g)
-	case:
-		draw_logo(list, kind, c, r, a, (1 - g) * -90, g)
+		if f := io(s, 1.1, 0.5); f > 0 do draw_logo(list, kind, c, r, a, cut = {8.5 / 25, (18.5 - 8 * f) / 25, 16.5 / 25, 18.5 / 25})
+	case .Codex: // puffs of cloud gather, the mark springs out of them
+		for k in 0 ..< 14 {
+			q := io(s, f32(k * 5 % 14) * 0.02, 0.92)
+			if q <= 0 do continue
+			p := polar(c, r * (6 - 5.4 * q) * (0.7 + 0.1 * f32(k % 5)), f32(k) * 25.7 + 80 * (1 - q))
+			glow(list, p, r * (0.5 + 0.12 * f32(k % 4)), fade(mix(0xB1A7FF, 0x3941FF, f32(k) / 13), 0.6 * a * min(q * 3, 1) * (1 - io(s, 1.2, 0.5))))
+		}
+		t := s - 0.9
+		if t <= 0 do return
+		if t > 1.6 {
+			draw_logo(list, kind, c, r, a)
+			return
+		}
+		up := math.exp(-4.5 * t) * math.cos(9 * t)
+		sy := 1 + 0.3 * math.exp(-3.5 * t) * math.sin(11 * t)
+		draw_logo(list, kind, c + {0, up * r * 1.8}, r, a * min(t * 5, 1), scale = {1 / sy, sy})
+	case .Antigravity: // floats in from below the pane and keeps drifting
+		q := io(s, 0.1, 2.0)
+		from := box[3] + r * 1.2
+		y := from + (c.y - from) * q + math.sin((s - 2.1) * 1.8) * r * 0.08 * io(s, 2.1, 0.8)
+		draw_logo(list, kind, {c.x, y}, r, a, scale = 1.0001) // drawn between pixels: rounding would make a slow drift jump
 	}
 }
 
@@ -116,15 +150,15 @@ OPENCODE_SHADOW := [8][7]u8 {
 	{3 = 6, 4 = 6}, {3 = 6, 4 = 6}, {4 = 7}, {3 = 6, 4 = 6, 5 = 6}, {3 = 7, 4 = 7}, {3 = 6, 4 = 6}, {3 = 6, 4 = 6}, {4 = 7},
 }
 
-// Wipe -> the logo draws itself -> its name is written beside it and stays -> particles -> greeting -> fade.
+// Wipe -> the logo draws itself -> its name appears beside it and stays -> particles -> greeting -> fade.
 draw_splash :: proc(n: ^Node) {
 	kind := n.splash_kind
+	named := SPLASH_NAME[kind]
 	title, accent := "Claude Code", u32(CLAUDE_ORANGE)
 	#partial switch kind {
 	case .Opencode: title, accent = "opencode", OPENCODE_PEACH
 	case .Antigravity: title, accent = "Antigravity", GEMINI_BLUE
 	case .Codex: title, accent = "Codex", CODEX_BLUE
-	case .Gemini: title, accent = "Gemini", GEMINI_BLUE
 	}
 	s := f32(app.now - n.splash)
 	r := n.rect
@@ -135,7 +169,7 @@ draw_splash :: proc(n: ^Node) {
 	scissor(r.x, r.y, r.w, r.h)
 	defer {flush(list, fonts.atlas); scissor(0, 0, ren.width, ren.height)}
 
-	out := 1 - io(s, SPLASH_LEN - 0.7, 0.7) // the whole overlay fades at the end
+	out := 1 - io(s, SPLASH_LEN - 0.6, 0.6) // the whole overlay fades at the end
 	// Dark themes get a darker backdrop with bright ink, light themes a whiter one with dark ink.
 	light := light_bg()
 	bg := mix(cfg.bg, 0xFFFFFF if light else 0x000000, 0.35)
@@ -158,16 +192,6 @@ draw_splash :: proc(n: ^Node) {
 		quad(list, x0, c.y - h, x1, c.y + h, rgba(bg))
 		quad(list, x0, c.y - h - e, x1, c.y - h, rgba(0xB1A7FF))
 		quad(list, x0, c.y + h, x1, c.y + h + e, rgba(0x3941FF))
-	} else if s < SPLASH_WIPE && kind == .Gemini {
-		// An iris in Google's colors opens from the center, the backdrop inside it.
-		half := [2]f32{x1 - x0, y1 - y0} / 2
-		f := s / SPLASH_WIPE * math.sqrt(half.x * half.x + half.y * half.y) * 1.27 // the inside reaches the corners at the end
-		for k in 0 ..< 72 {
-			d0, d1 := f32(k) * 5, f32(k + 1) * 5
-			rim := rgba(google_color(abs(f32(k) / 36 - 1)))
-			tri(list, c, polar(c, f, d0), polar(c, f, d1), rim)
-			tri(list, c, polar(c, f * 0.8, d0), polar(c, f * 0.8, d1), rgba(bg))
-		}
 	} else if s < SPLASH_WIPE {
 		// A colored band leads, the dark backdrop follows: diagonally from the lower left, or straight up.
 		u := [2]f32{0, -1} if kind == .Antigravity else [2]f32{0.7071, -0.7071}
@@ -187,13 +211,16 @@ draw_splash :: proc(n: ^Node) {
 		} else do strip(list, c, u, v, f - band, f, wide, rgba(accent))
 	} else do quad(list, x0, y0, x1, y1, fade(bg, out))
 
-	// Dust drifting up behind everything.
-	if da := io(s, SPLASH_WIPE, 1.2) * out; da > 0 do for k in 0 ..< 40 {
+	// Dust drifting up behind everything; for Antigravity a stream of blue and gold.
+	if da := io(s, SPLASH_WIPE * 0.5, 1.2) * out; da > 0 do for k in 0 ..< 40 {
 		w, h := x1 - x0, y1 - y0
+		up := kind == .Antigravity
 		u := math.mod(f32(k) * 0.618, 1)
-		v := math.mod(f32(k) * 0.377 + s * (0.012 + 0.004 * f32(k % 5)), 1)
+		v := math.mod(f32(k) * 0.377 + s * (0.012 + 0.004 * f32(k % 5)) * (7 if up else 1), 1)
 		tw := 0.5 + 0.5 * math.sin(s * (0.8 + 0.2 * f32(k % 4)) + f32(k) * 2.1)
-		disc(list, {x0 + u * w, y1 - v * h}, 1 + 0.4 * f32(k % 3), fade(accent_ink, 0.35 * tw * da))
+		col := accent_ink
+		if up do col = 0xFBBC04 if k % 3 == 0 else GEMINI_BLUE
+		disc(list, {x0 + u * w, y1 - v * h}, (2.2 if up else 1) + 0.4 * f32(k % 3), fade(col, ((1 - v) if up else 0.35 * tw) * da))
 	}
 
 	// Layout of the logo + title.
@@ -203,7 +230,7 @@ draw_splash :: proc(n: ^Node) {
 	tw := px * (5 * 8 - 1) if kind == .Opencode else face_text_width(fonts.title_face, title)
 	total := 2 * R + gap + tw
 	lx_end := c.x - total / 2 + R
-	lx := c.x + (lx_end - c.x) * io(s, SPLASH_SLIDE, 0.9)
+	lx := c.x + (lx_end - c.x) * io(s, SPLASH_SLIDE, 0.7)
 	gone := 1 - io(s, SPLASH_HELLO, 0.6) // logo and title fade before the greeting
 
 	// Glow around the logo, breathing slowly. The GPU interpolates the alpha, so it keeps its hue even when faint
@@ -214,65 +241,50 @@ draw_splash :: proc(n: ^Node) {
 		glow(list, {lx, c.y}, gr, fade(accent, 0.12 * ga))
 		glow(list, {lx, c.y}, gr * 0.55, fade(accent, 0.12 * ga))
 	}
-	if kind == .Claude && s > 0.6 && s < 1.4 do disc(list, {lx, c.y}, 4 * io(s, 0.6, 0.4) * (1 - io(s, 1, 0.4)) + 0.5, fade(accent_ink if light else 0xFFE8DC, out))
-	if g := io(s, SPLASH_LOGO, SPLASH_LOGO_IN); g > 0 && gone > 0 do splash_mark(list, kind, {lx, c.y}, R, g, gone * out)
+	if gone > 0 do splash_logo(list, kind, {lx, c.y}, R, gone * out, s, {x0, y0, x1, y1}, light)
 
 	// Title: the letters start one after the other, each in the manner of its agent, and stay to be read
 	// while a band of light passes over them.
-	if s > SPLASH_NAME && gone > 0 {
-		LETTER :: 0.55 // seconds for one letter
+	if s > named && gone > 0 {
+		LETTER :: 0.5 // seconds for one letter
 		x := lx + R + gap // follows the logo, so they never overlap
 		x_start := x
 		base := c.y - f32(fonts.title_h) / 2 + f32(fonts.title_ascent)
 		ink := mix(cfg.fg, ink_end, 0.3)
-		cipher := "#%&$@=+*<>?/01"
-		band := x_start - tw * 0.3 + tw * 1.6 * io(s, SPLASH_NAME + SPLASH_NAME_IN + 0.2, 1.3)
-		letter :: proc(s: f32, i, n: int) -> f32 {
-			return clamp((s - SPLASH_NAME - (SPLASH_NAME_IN - LETTER) * f32(i) / f32(max(n - 1, 1))) / LETTER, 0, 1)
+		band := x_start - tw * 0.3 + tw * 1.6 * io(s, named + SPLASH_NAME_IN + 0.4, 1.3)
+		letter :: proc(s: f32, i, n: int) -> f32 { // s from the start of the name
+			return clamp((s - (SPLASH_NAME_IN - LETTER) * f32(i) / f32(max(n - 1, 1))) / LETTER, 0, 1)
 		}
 		shine :: proc(x, band, w: f32) -> f32 {return max(0, 1 - abs(x - band) / w)}
-		// The light that writes the letters.
-		if q := clamp((s - SPLASH_NAME) / (SPLASH_NAME_IN - LETTER / 2), 0, 1); q < 1 {
-			glow(list, {x_start + tw * q, c.y}, R * 1.1, fade(accent, 0.45 * min(q * 8, (1 - q) * 5, 1) * out))
-		}
 		if kind == .Opencode {
-			for rows, i in OPENCODE_PIXELS {
-				q := letter(s, i, len(OPENCODE_PIXELS))
+			for rows, i in OPENCODE_PIXELS do for bits, j in rows do for k in 0 ..< 4 {
+				bit := u8(8) >> uint(k)
+				shade := OPENCODE_SHADOW[i][j] & bit != 0
+				if !shade && bits & bit == 0 do continue
+				// The pixels rain into place, the lower ones first.
+				q := clamp((s - named - f32(6 - j) * 0.05 - f32((i * 11 + j * 3 + k * 7) % 13) * 0.02) / 0.45, 0, 1)
 				if q <= 0 do continue
-				for bits, j in rows do for k in 0 ..< 4 {
-					bit := u8(8) >> uint(k)
-					shade := OPENCODE_SHADOW[i][j] & bit != 0
-					if !shade && bits & bit == 0 do continue
-					// Every pixel falls into its place on the grid, a little early or late.
-					pq := clamp(q * 1.6 - f32((i * 5 + j * 3 + k * 7) % 7) * 0.1, 0, 1)
-					qx := x + px * f32(i * 5 + k)
-					qy := c.y + px * (f32(j) - 3.5 - f32(int((1 - ease_out(f64(pq))) * 5)))
-					col := mix(cfg.fg, bg, 0.45) if i < 4 else ink // "open" dim, "code" strong
-					col = mix(mix(col, accent_ink, 1 - pq), accent_ink, 0.8 * shine(qx, band, tw * 0.2))
-					quad(list, qx, qy, qx + px, qy + px, fade(col, (0.25 if shade else 1) * pq * gone * out))
-				}
+				qx := x + px * f32(i * 5 + k)
+				qy := c.y + px * (f32(j) - 3.5) - (1 - q * q) * R * 5
+				col := mix(cfg.fg, bg, 0.45) if i < 4 else ink // "open" dim, "code" strong
+				col = mix(mix(col, accent_ink, 1 - q), accent_ink, 0.8 * shine(qx, band, tw * 0.2))
+				quad(list, qx, qy, qx + px, qy + px, fade(col, (0.25 if shade else 1) * min(q * 2, 1) * gone * out))
 			}
 		} else do for ch, i in title {
-			q := letter(s, i, len(title))
+			q := letter(s - named, i, len(title))
 			g := face_glyph(fonts.title_face, ch)
-			if q > 0 && ch != ' ' {
-				hot, dy, shown := accent_ink, f32(0), g
-				gx := x
-				#partial switch kind {
-				case .Claude: // etched by the light: glowing, then cooling down
-					if !light do hot = mix(accent, 0xFFF3E0, clamp(1 - q * 2.5, 0, 1))
-				case .Codex: // deciphered
-					if q < 0.75 {
-						shown = face_glyph(fonts.title_face, rune(cipher[(i * 5 + int(s * 16)) % len(cipher)]))
-						gx += (g.adv - shown.adv) / 2
-					}
-				case .Gemini: hot = google_color(f32(i) / f32(len(title) - 1))
-				case .Antigravity: // rises into place
-					hot = google_color(f32(i) / f32(len(title) - 1))
-					dy = (1 - f32(ease_out(f64(q)))) * R * 0.9
-				}
-				col := mix(mix(ink, hot, 1 - q * q), accent_ink, 0.8 * shine(x + g.adv / 2, band, tw * 0.2))
-				glyph_at(list, shown, gx, base + dy, fade(col, min(q * 2.5, 1) * gone * out))
+			at, a := [2]f32{x, base}, min(q * 2.5, 1)
+			#partial switch kind {
+			case .Claude: // the whole name slides out from behind the logo
+				q = ph(s, named, 1.0)
+				at.x -= (tw + gap) * (1 - q)
+				a = clamp((at.x - lx - R) / (R * 0.5), 0, 1)
+			case .Codex: at.y += (1 - ease_out(f64(q))) * R * 0.5
+			case .Antigravity: at.y += (1 - ease_out(f64(q))) * R * 1.4
+			}
+			if a > 0 {
+				col := mix(mix(ink, accent_ink, 1 - q * q), accent_ink, 0.8 * shine(x + g.adv / 2, band, tw * 0.2))
+				glyph_at(list, g, at.x, at.y, fade(col, a * gone * out))
 			}
 			x += g.adv
 		}
@@ -299,10 +311,6 @@ draw_splash :: proc(n: ^Node) {
 				side := f32(1) if k % 2 == 0 else -1
 				p := [2]f32{c.x + side * (total * 0.3 + q * far * (0.6 + 0.1 * f32(k % 5))), c.y + (f32(k) - 6.5) * R * 0.3}
 				seg(list, p, p + {side * far * (0.06 + 0.03 * f32(k % 4)), 0}, 2.5, fade(mix(0xB1A7FF, 0x3941FF, f32(k) / 13), (1 - q) * 0.9))
-			case .Gemini:
-				// Small copies of the sparkle twinkle around.
-				tw := clamp(q * 1.6 - f32(k % 5) * 0.12, 0, 1)
-				draw_logo(list, kind, polar(c, R * 1.2 + far * (0.25 + 0.08 * f32(k % 7)), deg), R * 0.3, 1, 0, 4 * tw * (1 - tw))
 			case:
 				seg(list, polar(c, d, deg), polar(c, d + far * 0.12, deg), 1.5, fade(mix(accent, ink_end, 0.4), (1 - q) * 0.8))
 			}
@@ -310,7 +318,7 @@ draw_splash :: proc(n: ^Node) {
 	}
 
 	// Greeting.
-	if a := io(s, SPLASH_HELLO + 0.5, 0.8) * out; a > 0 {
+	if a := io(s, SPLASH_HELLO + 0.35, 0.6) * out; a > 0 {
 		greet, name := splash_greeting()
 		open_greet_face()
 		face, asc, h := fonts.greet_face, f32(fonts.greet_ascent), f32(fonts.greet_h)
@@ -322,7 +330,7 @@ draw_splash :: proc(n: ^Node) {
 		}
 		x := c.x - w / 2
 		y := c.y - h / 2 + (1 - a) * h * 0.5
-		splash_mark(list, kind, {x + h * 0.4, y + h / 2}, h * 0.4, 1, a)
+		draw_logo(list, kind, {x + h * 0.4, y + h / 2}, h * 0.4, a)
 		x += h * 1.2
 		for part, i in ([2]string{greet, name}) do for r in part {
 			g := face_glyph(face, r)

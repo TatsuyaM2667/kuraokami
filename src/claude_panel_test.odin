@@ -74,7 +74,7 @@ test_claude_status :: proc(t: ^testing.T) {
 
 @(test)
 test_agent_logos :: proc(t: ^testing.T) {
-	for kind in SPLASH_KINDS {
+	for kind in PANEL_KINDS {
 		img, err := png.load_from_bytes(LOGO_PNG[kind], {.alpha_add_if_missing}, context.temp_allocator)
 		testing.expectf(t, err == nil, "%v: %v", kind, err)
 		if err != nil do continue
