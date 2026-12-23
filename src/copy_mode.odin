@@ -226,6 +226,16 @@ mode_label :: proc() -> string {
 		fmt.sbprintf(&b, " Tab で切り替え  Shift+文字で%s  Esc で終了 ", HINT_OPS[other])
 		return strings.to_string(b)
 	}
+	if app.prefix != {} {
+		b := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&b, " %s  ", chord_label(app.prefix))
+		for k in cfg.binds do if k.prefix == app.prefix {
+			what := ACTION_LABELS[k.action] if ACTION_LABELS[k.action] != "" else fmt.tprintf("%v %d", k.action, k.arg)
+			fmt.sbprintf(&b, "%s %s   ", chord_label(k.chord), what)
+		}
+		strings.write_string(&b, "Esc でやめる ")
+		return truncate_cells(strings.to_string(b), max(10, ren.width / max(fonts.cell_w, 1) - 2))
+	}
 	return ""
 }
 

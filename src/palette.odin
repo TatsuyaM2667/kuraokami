@@ -82,6 +82,8 @@ ACTION_LABELS := [Action]string {
 	.Notifications     = "通知の一覧",
 	.Agent_Worktree    = "新しい git worktree で AI エージェントを始める",
 	.Detach_Window     = "ウィンドウを閉じて裏で動かし続ける",
+	.Broadcast_Input   = "このタブの全ペインに同時に入力する / やめる",
+	.Toggle_Recording  = "このペインの録画を始める / 保存する",
 	.Unbind            = "",
 }
 
@@ -130,15 +132,9 @@ palette_filtered :: proc() -> []Palette_Item {
 }
 
 bind_label :: proc(a: Action, arg: int) -> string {
-	for b in cfg.binds {
-		if b.action != a || b.arg != arg do continue
-		sb := strings.builder_make(context.temp_allocator)
-		if b.mods & MOD_CTRL != 0 do strings.write_string(&sb, "Ctrl+")
-		if b.mods & MOD_SHIFT != 0 do strings.write_string(&sb, "Shift+")
-		if b.mods & MOD_ALT != 0 do strings.write_string(&sb, "Alt+")
-		if b.mods & MOD_SUPER != 0 do strings.write_string(&sb, "Super+")
-		strings.write_string(&sb, string(sdl.GetKeyName(b.key)))
-		return strings.to_string(sb)
+	for b in cfg.binds do if b.action == a && b.arg == arg {
+		if b.prefix == {} do return chord_label(b.chord)
+		return fmt.tprintf("%s %s", chord_label(b.prefix), chord_label(b.chord))
 	}
 	return ""
 }

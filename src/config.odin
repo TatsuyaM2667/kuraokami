@@ -72,6 +72,7 @@ Config :: struct {
 	fetch_logo_seconds: f64, // how long an animated logo plays; 0 = forever
 	fetch_command:      string,
 	binds:              [dynamic]Keybind,
+	triggers:           [dynamic]Trigger,
 }
 
 // What closing the window does to the programs in it.
@@ -104,6 +105,8 @@ config_mtime: time.Time
 
 config_defaults :: proc() {
 	delete(cfg.binds)
+	triggers_clear()
+	delete(cfg.triggers)
 	cfg = Config {
 		font_family        = "JetBrains Mono, JetBrainsMono Nerd Font Mono, JetBrainsMono Nerd Font, monospace",
 		font_size          = 12,
@@ -374,6 +377,8 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 		case "keybind":
 			if v == "clear" do clear(&cfg.binds)
 			else if !bind_add(v) do bad = true
+		case "trigger":
+			bad = !trigger_add(v)
 		case:
 			append(errs, fmt.tprintf("unknown key %q", k)); continue
 		}

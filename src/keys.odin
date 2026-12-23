@@ -62,6 +62,8 @@ Action :: enum u8 {
 	Notifications,
 	Agent_Worktree,
 	Detach_Window,
+	Broadcast_Input,
+	Toggle_Recording,
 	Unbind,
 }
 
@@ -70,9 +72,14 @@ MOD_SHIFT :: u8(2)
 MOD_ALT :: u8(4)
 MOD_SUPER :: u8(8)
 
+Chord :: struct {
+	mods: u8,
+	key:  sdl.Keycode,
+}
+
 Keybind :: struct {
-	mods:   u8,
-	key:    sdl.Keycode,
+	prefix:      Chord, // pressed before it (ctrl+a>c); zero = none
+	using chord: Chord,
 	action: Action,
 	arg:    int,
 }
@@ -235,19 +242,25 @@ parse_action :: proc(s: string) -> (Action, int, bool) {
 	return .None, 0, false
 }
 
-// "trigger=action[:arg]"; later bindings replace earlier ones with the same trigger.
+// "trigger=action[:arg]", where trigger may be "first>second" (two keys one after the other); later bindings replace earlier ones with the same trigger.
 bind_add :: proc(spec: string) -> bool {
 	i := strings.last_index_byte(spec, '=')
 	if i <= 0 do return false
 	trig, act := spec[:i], spec[i + 1:]
+	prefix: Chord
+	if j := strings.index_byte(trig, '>'); j >= 0 {
+		m, k, ok := parse_trigger(trig[:j])
+		if !ok do return false
+		prefix, trig = {m, k}, trig[j + 1:]
+	}
 	mods, key, ok := parse_trigger(trig)
 	if !ok do return false
 	a, arg, ok2 := parse_action(act)
 	if !ok2 do return false
 	for j := len(cfg.binds) - 1; j >= 0; j -= 1 {
-		if cfg.binds[j].mods == mods && cfg.binds[j].key == key do ordered_remove(&cfg.binds, j)
+		if cfg.binds[j].prefix == prefix && cfg.binds[j].chord == {mods, key} do ordered_remove(&cfg.binds, j)
 	}
-	if a != .Unbind do append(&cfg.binds, Keybind{mods, key, a, arg})
+	if a != .Unbind do append(&cfg.binds, Keybind{prefix, {mods, key}, a, arg})
 	return true
 }
 
@@ -260,10 +273,57 @@ mods_of :: proc(m: sdl.Keymod) -> u8 {
 	return r
 }
 
-find_bind :: proc(key: sdl.Keycode, mod: sdl.Keymod) -> (Keybind, bool) {
+find_bind :: proc(key: sdl.Keycode, mod: sdl.Keymod, prefix := Chord{}) -> (Keybind, bool) {
 	m := mods_of(mod)
-	for b in cfg.binds do if b.key == key && b.mods == m do return b, true
+	for b in cfg.binds do if b.prefix == prefix && b.key == key && b.mods == m do return b, true
 	return {}, false
+}
+
+is_prefix :: proc(c: Chord) -> bool {
+	for b in cfg.binds do if b.prefix == c do return true
+	return false
+}
+
+// The first key of a two-key binding is down and up; the next key decides. Input methods are paused meanwhile.
+prefix_start :: proc(c: Chord) {
+	app.prefix = c
+	ime_pause(true)
+	app.redraw = true
+}
+
+prefix_end :: proc() {
+	if app.prefix == {} do return
+	app.prefix = {}
+	ime_pause(false)
+	app.redraw = true
+}
+
+// Whether the key belongs to a two-key binding. The prefix pressed twice goes to the program.
+prefix_key :: proc(e: sdl.KeyboardEvent) -> bool {
+	c := Chord{mods_of(e.mod), e.key}
+	if app.prefix == {} {
+		if !is_prefix(c) do return false
+		prefix_start(c)
+		return true
+	}
+	if is_modifier_key(e.key) do return true
+	first := app.prefix
+	if e.repeat && c == first do return true // still held down
+	prefix_end()
+	if b, ok := find_bind(e.key, e.mod, first); ok do run_action(b)
+	else if c == first do return false
+	else if e.key != sdl.K_ESCAPE do show_toast(fmt.tprintf("%s の次の %s には割り当てがありません", chord_label(first), chord_label(c)))
+	return true
+}
+
+chord_label :: proc(c: Chord) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	if c.mods & MOD_CTRL != 0 do strings.write_string(&b, "Ctrl+")
+	if c.mods & MOD_SHIFT != 0 do strings.write_string(&b, "Shift+")
+	if c.mods & MOD_ALT != 0 do strings.write_string(&b, "Alt+")
+	if c.mods & MOD_SUPER != 0 do strings.write_string(&b, "Super+")
+	strings.write_string(&b, string(sdl.GetKeyName(c.key)))
+	return strings.to_string(b)
 }
 
 // ---------- kitty keyboard protocol ----------

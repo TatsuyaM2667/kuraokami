@@ -208,46 +208,48 @@ context_on_command :: proc(t: ^Term, cmd: string) {
 	if p := command_place(cmd); p.kind != .Here do context_push(t, OWN_CONTEXT, p)
 }
 
-command_place :: proc(cmd: string) -> Place {
-	// First word that is no option; `valued` are the options followed by a value.
-	arg :: proc(w: []string, valued: string) -> (int, string) {
-		user := ""
-		for i := 0; i < len(w); i += 1 {
-			if w[i] == "--" do return i + 1, user
-			if len(w[i]) < 2 || w[i][0] != '-' do return i, user
-			if w[i][1] == '-' {
-				if w[i] == "--user" || w[i] == "--workdir" || w[i] == "--env" || w[i] == "--name" do i += 1
-				continue
-			}
-			for ch, k in w[i][1:] do if strings.contains_rune(valued, ch) {
-				v := w[i][k + 2:]
-				if v == "" && i + 1 < len(w) {i += 1; v = w[i]}
-				if ch == 'u' do user = v
-				break
-			}
+// First word that is no option; `valued` are the options followed by a value.
+skip_options :: proc(w: []string, valued: string) -> (int, string) {
+	user := ""
+	for i := 0; i < len(w); i += 1 {
+		if w[i] == "--" do return i + 1, user
+		if len(w[i]) < 2 || w[i][0] != '-' do return i, user
+		if w[i][1] == '-' {
+			if w[i] == "--user" || w[i] == "--workdir" || w[i] == "--env" || w[i] == "--name" do i += 1
+			continue
 		}
-		return len(w), user
+		for ch, k in w[i][1:] do if strings.contains_rune(valued, ch) {
+			v := w[i][k + 2:]
+			if v == "" && i + 1 < len(w) {i += 1; v = w[i]}
+			if ch == 'u' do user = v
+			break
+		}
 	}
+	return len(w), user
+}
+
+command_place :: proc(cmd: string) -> Place {
 	w := strings.fields(cmd, context.temp_allocator)
 	for len(w) > 0 && (w[0] == "exec" || w[0] == "command" || w[0] == "env" || (strings.contains_rune(w[0], '=') && !strings.contains_rune(w[0], '/'))) do w = w[1:]
 	if len(w) == 0 do return {}
 	name := w[0][strings.last_index_byte(w[0], '/') + 1:]
 	w = w[1:]
+	if name == "kuraokami" && len(w) > 0 && w[0] == "ssh" do name, w = "ssh", w[1:]
 	switch name {
 	case "ssh", "autossh", "mosh":
-		if i, _ := arg(w, "BbcDEeFIiJLlmOopQRSWwP"); i < len(w) {
+		if i, _ := skip_options(w, SSH_VALUED); i < len(w) {
 			h := w[i]
 			h = strings.trim_prefix(h, "ssh://")
 			return place_make(.Remote, h[strings.last_index_byte(h, '@') + 1:])
 		}
 	case "su":
-		i, _ := arg(w, "cgGsTw")
+		i, _ := skip_options(w, "cgGsTw")
 		if i < len(w) && w[i] == "-" do i += 1
 		if i < len(w) && w[i] != "root" do return place_make(.User, w[i])
 		return place_make(.Root, "root")
 	case "sudo", "doas", "run0":
 		// Only when a shell opens: `sudo apk add x` is over before a badge helps.
-		i, user := arg(w, "uCcDghpRTtU")
+		i, user := skip_options(w, "uCcDghpRTtU")
 		shell := i >= len(w) && name == "run0"
 		for o in w[:min(i, len(w))] do if o == "-i" || o == "-s" || o == "--login" || o == "--shell" do shell = true
 		if i < len(w) do switch w[i][strings.last_index_byte(w[i], '/') + 1:] {
@@ -256,7 +258,7 @@ command_place :: proc(cmd: string) -> Place {
 		if shell do return place_make(.Root, "root") if user == "" || user == "root" else place_make(.User, user)
 	case "docker", "podman", "nerdctl", "distrobox", "toolbox", "kubectl":
 		for x, i in w do if x == "exec" || x == "run" || x == "enter" {
-			if j, _ := arg(w[i + 1:], "uwenvpcm"); i + 1 + j < len(w) do return place_make(.Container, w[i + 1 + j])
+			if j, _ := skip_options(w[i + 1:], "uwenvpcm"); i + 1 + j < len(w) do return place_make(.Container, w[i + 1 + j])
 			return place_make(.Container, name)
 		}
 	}
@@ -598,7 +600,7 @@ paste_clipboard :: proc(primary: bool) {
 	sync.mutex_lock(&t.mu)
 	event, agent := t.paste_mime, t.agent.name != ""
 	sync.mutex_unlock(&t.mu)
-	if event {
+	if event && len(broadcast_others()) == 0 {
 		if types := clip_types(primary); types != "" do send(paste_event(t, types, primary))
 		return
 	}

@@ -243,6 +243,11 @@ test_keybinds :: proc(tt: ^testing.T) {
 	b, ok = find_bind(sdl.K_3, sdl.KMOD_LALT)
 	testing.expect(tt, ok && b.action == .Goto_Tab && b.arg == 3)
 	testing.expect(tt, bind_add("ctrl+equal=unbind"))
+	testing.expect(tt, bind_add("ctrl+a>c=new_tab") && bind_add("ctrl+a>shift+5=split_right") && !bind_add("ctrl+a>=copy"))
+	b, ok = find_bind(sdl.K_C, {}, {MOD_CTRL, sdl.K_A})
+	testing.expect(tt, ok && b.action == .New_Tab && is_prefix({MOD_CTRL, sdl.K_A}))
+	_, ok = find_bind(sdl.K_C, {})
+	testing.expect(tt, !ok)
 	_, ok = find_bind(sdl.K_EQUALS, sdl.KMOD_LCTRL)
 	testing.expect(tt, !ok)
 	testing.expect(tt, !bind_add("ctrl+nosuchkey=copy"))
@@ -252,6 +257,9 @@ test_keybinds :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, cfg.bg, u32(1))
 	testing.expect_value(tt, cfg.palette[1], u32(0xff5555))
 	testing.expect_value(tt, len(errs), 2)
+	triggers_checks(tt)
+	delete(cfg.triggers)
+	cfg.triggers = {}
 	delete(cfg.binds)
 	cfg.binds = {}
 }

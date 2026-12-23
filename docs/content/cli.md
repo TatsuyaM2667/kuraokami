@@ -9,6 +9,7 @@
 ```text
 kuraokami [--working-directory DIR] [--quick] [--new-window] [--shell] [-e コマンド 引数...]
 kuraokami ctl <コマンド> [引数...]
+kuraokami ssh [ssh のオプション] [ユーザー@]ホスト
 kuraokami agent-state <状態> [詳細]
 kuraokami claude-status [--install]
 kuraokami agy-status [--install]
@@ -78,6 +79,22 @@ kuraokami のペインの中から、タブやペイン、AI エージェント�
 | `help` | 使い方 |
 
 詳しくは [AI エージェント](#/agents)。
+
+### `kuraokami ssh`
+
+```sh
+kuraokami ssh me@server
+```
+
+`ssh` でログインし、相手のシェルでもシェル統合を使えるようにします。コマンドの成否の印、出力の選択、プロンプトへのジャンプが、接続先でも働きます。オプションは `ssh` にそのまま渡します。
+
+- 統合用のスクリプトを、接続先の `~/.cache/kuraokami/shell` に置きます。相手の `.zshrc` や `.bashrc` は変更しません
+- zsh、bash、fish に対応します。それ以外のシェルでは、普通にログインするだけです
+- 渡すのは目印だけで、入力候補などのプリセットは持ち込みません
+- `kuraokami ssh host コマンド` や `-N` のように、ログインしない使い方では、普通の `ssh` と同じです
+- ログイン時のお知らせ（motd）は出ません
+
+いつも使うなら、シェルの設定に `alias ssh='kuraokami ssh'` と書いてください。
 
 ### `kuraokami agent-state`
 

@@ -771,6 +771,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 	cell_alpha := u8(cfg.opacity * 255) if cfg.opacity_cells else 255
 	for line, i in s.lines {
 		if line == nil do continue
+		tint := trigger_tint(&s, line) if len(cfg.triggers) > 0 else nil
 		y := s.y0 + i
 		abs := s.abs[i]
 		hl := s.hl[i]
@@ -798,6 +799,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			if s.reverse do inv = !inv
 			if inv do fg, bg = bg, fg
 			is_default_bg := bg == bgdef && !inv
+			if tint != nil && tint[x] != NO_COLOR do bg, is_default_bg = mix(bgdef, tint[x], 0.4), false
 			if sel_on && in_selection(o.sel, abs, x) {
 				bg = cfg.selection_bg
 				if cfg.selection_fg != NO_COLOR do fg = cfg.selection_fg

@@ -66,6 +66,8 @@
 | — | `notifications` | 通知の一覧（パレットに出る） |
 | — | `agent_worktree` | 新しい git worktree で AI エージェントを始める |
 | — | `detach_window` | ウィンドウを閉じて、中のプログラムは動かし続ける |
+| — | `broadcast_input` | 今のタブで見えている全ペインに同時に入力する / やめる |
+| — | `toggle_recording` | ペインの録画を始める / 保存する |
 | `Ctrl+Shift+,` | `open_config` | 設定ファイルを開く |
 | `Ctrl+Shift+R` | `reload_config` | 設定を読み直す |
 | `F11` | `toggle_fullscreen` | フルスクリーン |
@@ -91,10 +93,13 @@ macOS では、これに加えて `Cmd+C` `Cmd+V` `Cmd+T` `Cmd+W` `Cmd+D`（右�
 ## 割り当てを変える
 
 ```ini title="~/.config/kuraokami/config"
-keybind = ctrl+t=new_tab              # 追加・上書き
+# 追加・上書き
+keybind = ctrl+t=new_tab
 keybind = alt+enter=toggle_fullscreen
-keybind = ctrl+shift+e=unbind         # 既定を外す（Ctrl+Shift+E がアプリに届く）
-keybind = ctrl+1=goto_tab:1           # 引数付き
+# 既定を外す（Ctrl+Shift+E がアプリに届く）
+keybind = ctrl+shift+e=unbind
+# 引数付き
+keybind = ctrl+1=goto_tab:1
 ```
 
 ### トリガーの書式
@@ -122,6 +127,23 @@ keybind = ctrl+1=goto_tab:1           # 引数付き
 > [!NOTE]
 > キーは**キーの位置ではなく、今のキーボード配列でそのキーが Shift なしで出す文字**で判定します（SDL の `unmodified` キーコード）。たとえば `ctrl+shift+equal` は「`=` を Shift なしで出すキー」と `Ctrl`・`Shift` の組み合わせです。US 配列では `=` キーですが、JIS 配列では `=` は `Shift+-` で出す文字なので、このトリガーには一致するキーがありません。JIS 配列で文字の拡大を `Ctrl+;`（`+` の刻印のキー）にしたいなら `keybind = ctrl+semicolon=font_inc` を足してください。トリガーには **Shift を押したときの文字（`+` `!` など）ではなく、押さないときの文字**を書いてください。ロシア語などラテン文字以外の配列では、文字キーは US 配列の位置のラテン文字として扱われます（`latin_letters`）。
 
+### 2 段階のキー（tmux 風）
+
+`>` でつなぐと、続けて押す 2 つのキーになります。
+
+```ini title="~/.config/kuraokami/config"
+keybind = ctrl+a>c=new_tab
+keybind = ctrl+a>v=split_right
+# tmux の %
+keybind = ctrl+a>shift+5=split_right
+keybind = ctrl+a>b=broadcast_input
+```
+
+- 1 つ目を押すと、次に押せるキーの一覧が下に出ます。`Esc` でやめます
+- 1 つ目を**続けて 2 回**押すと、そのキーがアプリに届きます（`Ctrl+A` `Ctrl+A` で行頭へ、など）
+- 1 つ目にしたキーは、単独の割り当てがあってもそちらは働きません
+- 待っている間は IME が止まるので、日本語入力がオンでも効きます
+
 ### アクション一覧
 
 | アクション | 説明 |
@@ -141,6 +163,7 @@ keybind = ctrl+1=goto_tab:1           # 引数付き
 | `toggle_fullscreen` `command_palette` `toggle_agents` `collapse_agents` | 表示 |
 | `agents_tile` `toggle_zoom` `next_unread` `notifications` `agent_worktree` | エージェントを並べる・最大化・通知・worktree |
 | `detach_window` | ウィンドウを閉じて動かし続ける |
+| `broadcast_input` `toggle_recording` | 同時入力・録画 |
 | `unbind` | 既定の割り当てを外す |
 
 コマンドパレット（`Ctrl+Shift+P`）では、英語のアクション名でも検索できます（`split` で分割系が出る）。

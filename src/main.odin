@@ -46,6 +46,7 @@ Tab :: struct {
 	agent_kind:    Agent_Kind, // which agent that is (its icon); copied, so no string outlives the Term
 	agent_initial: rune,
 	progress:    Progress, // OSC 9;4 of its panes, the most important one
+	broadcast:   bool, // typing goes to every pane of the tab
 	zoom:        ^Node, // pane blown up to the whole tab (tmux-style zoom); only while it has the focus
 }
 
@@ -116,6 +117,7 @@ App :: struct {
 	tab_hover:                                          Tab_Hit,
 	tab_drag:                                           int, // tab being dragged to reorder (-1: none)
 	palette_on:                                         bool,
+	prefix:                                             Chord, // first key of a two-key binding, waiting for the second
 	palette_text:                                       [dynamic]rune,
 	palette_sel:                                        int,
 	palette_time:                                       f64,
@@ -179,6 +181,7 @@ reader_proc :: proc(t: ^Term) {
 			return
 		}
 		sync.mutex_lock(&t.mu)
+		if t.rec != nil do record_event(t.rec, "o", buf[:n])
 		term_feed(t, buf[:n])
 		clear(&out)
 		append(&out, ..t.reply[:])
@@ -885,9 +888,24 @@ render :: proc() {
 // ---------- input ----------
 
 send :: proc(s: string) {
-	t := focused()
-	agent_user_input(t) // typing into an agent answers whatever it was waiting for
 	current_tab().focus.splash = 0 // typing skips the launch animation
+	send_to(focused(), s)
+}
+
+// The other visible panes of the tab while typing goes to all of them (broadcast_input).
+broadcast_others :: proc() -> []^Term {
+	out := make([dynamic]^Term, context.temp_allocator)
+	tab := current_tab()
+	if tab.broadcast {
+		leaves := make([dynamic]^Node, context.temp_allocator)
+		collect_leaves(view_root(tab), &leaves)
+		for n in leaves do if n != tab.focus do append(&out, n.term)
+	}
+	return out[:]
+}
+
+send_to :: proc(t: ^Term, s: string) {
+	agent_user_input(t) // typing into an agent answers whatever it was waiting for
 	if t.view_off != 0 {
 		sync.mutex_lock(&t.mu)
 		t.view_off = 0
@@ -899,10 +917,12 @@ send :: proc(s: string) {
 }
 
 paste :: proc(text: string) {
-	t := focused()
+	others := broadcast_others()
+	bracketed := focused().bracketed
+	for o in others do bracketed &= o.bracketed
 	// Paste protection: without bracketed paste, a newline runs the command immediately.
 	// Ask for a second paste of the same text before sending it.
-	if cfg.paste_protection && !t.bracketed && strings.contains_any(text, "\r\n") {
+	if cfg.paste_protection && !bracketed && strings.contains_any(text, "\r\n") {
 		if app.pending_paste != text || app.now - app.pending_paste_time > 5 {
 			delete(app.pending_paste)
 			app.pending_paste = strings.clone(text)
@@ -915,6 +935,11 @@ paste :: proc(text: string) {
 		delete(app.pending_paste)
 		app.pending_paste = ""
 	}
+	send(paste_bytes(focused(), text))
+	for o in others do send_to(o, paste_bytes(o, text))
+}
+
+paste_bytes :: proc(t: ^Term, text: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	if t.bracketed do strings.write_string(&b, "\x1b[200~")
 	for i := 0; i < len(text); i += 1 {
@@ -925,7 +950,7 @@ paste :: proc(text: string) {
 		strings.write_byte(&b, '\r' if ch == '\n' else ch)
 	}
 	if t.bracketed do strings.write_string(&b, "\x1b[201~")
-	send(strings.to_string(b))
+	return strings.to_string(b)
 }
 
 mods_param :: proc(m: sdl.Keymod) -> int {
@@ -1060,6 +1085,13 @@ run_action :: proc(b: Keybind) {
 		new_tab()
 	case .Close_Pane:
 		close_pane(current_tab().focus)
+	case .Broadcast_Input:
+		tab := current_tab()
+		if !tab.broadcast && tab.root.term != nil {show_toast("ペインが 1 つだけです。分割してから使ってください"); return}
+		tab.broadcast = !tab.broadcast
+		show_toast("見えている全ペインに同時に入力します" if tab.broadcast else "同時入力をやめました")
+	case .Toggle_Recording:
+		toggle_recording(t)
 	case .Split_Right:
 		split(true)
 	case .Split_Down:
@@ -1198,6 +1230,9 @@ SAMPLE_CONFIG :: `# kuraokami config (hot-reloaded on save)
 # keep-running = busy          # closing the window keeps running programs alive: false busy true
 # startup-fetch = true
 # keybind = ctrl+shift+d=split_right
+# keybind = ctrl+a>c=new_tab        two keys one after the other
+# trigger = (?i)error|failed => highlight:#f38ba8
+# trigger = deploy .* done => notify
 `
 
 Focus_Search :: struct {
@@ -1330,12 +1365,35 @@ on_key :: proc(e: sdl.KeyboardEvent) {
 		suppress_text_of(e, true)
 		return
 	}
+	if prefix_key(e) {
+		suppress_text_of(e, true)
+		return
+	}
 	if b, ok := find_bind(e.key, e.mod); ok {
 		run_action(b)
 		suppress_text_of(e, true)
 		return
 	}
-	t := focused()
+	s := key_bytes(focused(), e)
+	if s == "" do return // a character: on_text sends it
+	others := broadcast_others() // before sending: it may end a mode
+	send(s)
+	for o in others {
+		// Each program has its own keyboard mode, and for one without any this key may be plain text.
+		os := key_bytes(o, e)
+		if os == "" && e.mod & (sdl.KMOD_CTRL | sdl.KMOD_ALT | sdl.KMOD_GUI) == {} do if r := typed_rune(e); r != 0 do os = fmt.tprint(r)
+		if os != "" do send_to(o, os)
+	}
+	suppress_text_of(e, true)
+}
+
+typed_rune :: proc(e: sdl.KeyboardEvent) -> rune {
+	k := sdl.GetKeyFromScancode(e.scancode, e.mod & (sdl.KMOD_SHIFT | sdl.KMOD_CAPS), false)
+	return rune(k) if k >= 32 && k < 0x40000000 && k != 127 else 0
+}
+
+// What a key press sends to the program in `t`; "" for keys that arrive as text (and for modifiers).
+key_bytes :: proc(t: ^Term, e: sdl.KeyboardEvent) -> string {
 	sync.mutex_lock(&t.mu)
 	flags := kb_flags(t)
 	sync.mutex_unlock(&t.mu)
@@ -1345,52 +1403,42 @@ on_key :: proc(e: sdl.KeyboardEvent) {
 			k := sdl.GetKeyFromScancode(e.scancode, e.mod & sdl.KMOD_SHIFT, false)
 			if k >= 32 && k < 0x40000000 do text = rune(k)
 		}
-		if s := kitty_encode(flags, e.key, mods_of(e.mod), 2 if e.repeat else 1, text); s != "" {
-			send(s)
-			suppress_text_of(e, true)
-			return
-		}
-		if is_modifier_key(e.key) do return
+		if s := kitty_encode(flags, e.key, mods_of(e.mod), 2 if e.repeat else 1, text); s != "" do return s
+		if is_modifier_key(e.key) do return ""
 	}
-	ctrl := e.mod & sdl.KMOD_CTRL != {}
-	alt := e.mod & sdl.KMOD_ALT != {}
-	if s := special_key(t, e.key, e.mod); s != "" {
-		send(s)
-		suppress_text_of(e, true)
-		return
+	if s := special_key(t, e.key, e.mod); s != "" do return s
+	if e.mod & sdl.KMOD_CTRL == {} do return ""
+	b: int = -1
+	switch e.key {
+	case sdl.K_A ..= sdl.K_Z:
+		b = int(e.key - sdl.K_A) + 1
+	case sdl.K_SPACE, sdl.K_2:
+		b = 0
+	case sdl.K_LEFTBRACKET, sdl.K_3:
+		b = 27
+	case sdl.K_BACKSLASH, sdl.K_4:
+		b = 28
+	case sdl.K_RIGHTBRACKET, sdl.K_5:
+		b = 29
+	case sdl.K_6:
+		b = 30
+	case sdl.K_SLASH, sdl.K_7, sdl.K_MINUS:
+		b = 31
+	case sdl.K_8:
+		b = 127
 	}
-	if ctrl {
-		k := e.key
-		b: int = -1
-		switch k {
-		case sdl.K_A ..= sdl.K_Z:
-			b = int(k - sdl.K_A) + 1
-		case sdl.K_SPACE, sdl.K_2:
-			b = 0
-		case sdl.K_LEFTBRACKET, sdl.K_3:
-			b = 27
-		case sdl.K_BACKSLASH, sdl.K_4:
-			b = 28
-		case sdl.K_RIGHTBRACKET, sdl.K_5:
-			b = 29
-		case sdl.K_6:
-			b = 30
-		case sdl.K_SLASH, sdl.K_7, sdl.K_MINUS:
-			b = 31
-		case sdl.K_8:
-			b = 127
-		}
-		if b >= 0 {
-			bytes := [2]u8{0x1b, u8(b)}
-			send(string(bytes[:] if alt else bytes[1:]))
-			suppress_text_of(e, true)
-		}
-	}
+	if b < 0 do return ""
+	bytes := [2]u8{0x1b, u8(b)}
+	return strings.clone(string(bytes[:] if e.mod & sdl.KMOD_ALT != {} else bytes[1:]), context.temp_allocator)
 }
 
 on_key_up :: proc(e: sdl.KeyboardEvent) {
-	if app.search_on || app.palette_on || app.hints.on || app.copy.on || len(app.tabs) == 0 do return
-	t := focused()
+	if app.search_on || app.palette_on || app.hints.on || app.copy.on || app.prefix != {} || len(app.tabs) == 0 do return
+	key_up(focused(), e)
+	for o in broadcast_others() do key_up(o, e)
+}
+
+key_up :: proc(t: ^Term, e: sdl.KeyboardEvent) {
 	sync.mutex_lock(&t.mu)
 	flags := kb_flags(t)
 	sync.mutex_unlock(&t.mu)
@@ -1416,11 +1464,11 @@ on_text :: proc(text: string, ts: u64) {
 		return
 	}
 	if app.palette_on {palette_text_input(text); return}
-	if sdl.GetModState() & sdl.KMOD_ALT != {} && len(text) == 1 {
-		send(fmt.tprintf("\x1b%s", text))
-		return
-	}
-	send(text)
+	out := text
+	if sdl.GetModState() & sdl.KMOD_ALT != {} && len(text) == 1 do out = fmt.tprintf("\x1b%s", text)
+	others := broadcast_others()
+	send(out)
+	for o in others do send_to(o, out)
 }
 
 // ---------- mouse & selection ----------
@@ -1826,6 +1874,7 @@ process_wake :: proc() {
 					app.bell_time = app.now
 					_ = sdl.FlashWindow(app.window, .BRIEFLY)
 				}
+				if len(cfg.triggers) > 0 do triggers_check(t, ctx.visible && n == current_tab().focus && sdl.GetKeyboardFocus() == app.window)
 				for msg in t.notify {
 					title, body := "kuraokami", msg
 					if i := strings.index_byte(msg, ';'); i >= 0 do title, body = msg[:i], msg[i + 1:]
@@ -1859,6 +1908,7 @@ main :: proc() {
 	args := os.args
 	// Subcommands that run without a window.
 	if len(args) > 1 && args[1] == "ctl" do os.exit(ctl_client(args[2:]))
+	if len(args) > 1 && args[1] == "ssh" {ssh_cli(args[2:]); return}
 	if len(args) > 1 && args[1] == "agent-state" do os.exit(agent_state_cli(args[2:]))
 	if len(args) > 1 && args[1] == "claude-status" do os.exit(claude_status_cli(args[2:]))
 	if len(args) > 1 && args[1] == "agy-status" do os.exit(agy_status_cli(args[2:]))
@@ -1873,6 +1923,7 @@ main :: proc() {
 			fmt.println("  --new-window   open a new window even when one is running in the background (keep-running)")
 			fmt.println("  --shell   no window: start the shell with kuraokami's integration (for other terminals, e.g. Zed)")
 			fmt.println("       kuraokami ctl <command>          control panes and agents from inside kuraokami (kuraokami ctl help)")
+			fmt.println("       kuraokami ssh [options] host     ssh that brings the shell integration along")
 			fmt.println("       kuraokami agent-state <state>    report an AI agent's state: working|blocked|idle|done|clear")
 			fmt.println("       kuraokami claude-status          Claude Code statusLine command (plan usage for the panel); --install adds it")
 			fmt.println("       kuraokami agy-status             the same for Antigravity CLI (agy)")
@@ -2068,6 +2119,7 @@ handle_event :: proc(ev: ^sdl.Event) {
 		app.redraw = true
 	case .WINDOW_FOCUS_GAINED, .WINDOW_FOCUS_LOST:
 		if ev.type == .WINDOW_FOCUS_LOST && app.quick && cfg.quick_autohide && !app.quick_hidden do quick_hide()
+		if ev.type == .WINDOW_FOCUS_LOST do prefix_end()
 		if ev.type == .WINDOW_FOCUS_LOST && app.preedit != "" {
 			// The IME may never send the "composition ended" event once we lose focus.
 			delete(app.preedit)

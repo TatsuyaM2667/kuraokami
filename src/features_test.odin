@@ -415,3 +415,70 @@ test_cell_slabs :: proc(tt: ^testing.T) {
 	big[49999] = BLANK
 	cells_free(big)
 }
+
+// Called by test_keybinds: tests run side by side and both change cfg.
+triggers_checks :: proc(tt: ^testing.T) {
+	defer triggers_clear()
+	testing.expect(tt, trigger_add("(?i)error|失敗 => highlight:#ff0000"))
+	testing.expect(tt, trigger_add("deploy .*done => notify"))
+	testing.expect(tt, trigger_add("a=>b => notify:arrow"))
+	testing.expect(tt, !trigger_add("([ => notify"))
+	testing.expect(tt, !trigger_add("x => explode"))
+	testing.expect(tt, !trigger_add("no action"))
+	testing.expect_value(tt, len(cfg.triggers), 3)
+	a, b, ok := trigger_match(cfg.triggers[0].re, "日本 ERROR x", 0)
+	testing.expect(tt, ok && a == 7 && b == 12)
+
+	t := mk(40, 5)
+	defer {term_destroy(t); free(t)}
+	feed(t, "ビルド失敗: Error\r\n")
+	s := snap_take(t, {})
+	tint := trigger_tint(&s, s.lines[0])
+	testing.expect(tt, tint != nil && tint[5] == NO_COLOR && tint[6] == 0xff0000 && tint[8] == 0xff0000 && tint[10] == NO_COLOR && tint[12] == 0xff0000)
+	testing.expect(tt, trigger_tint(&s, s.lines[1]) == nil)
+
+	triggers_check(t, false) // starts here: nothing older counts
+	feed(t, "deploy web done\r\nplain\r\ndeploy half do")
+	triggers_check(t, false)
+	testing.expect_value(tt, len(t.notify), 1)
+	testing.expect_value(tt, t.notify[0], "kuraokami;deploy web done")
+	feed(t, "ne\r\n\x1b[2A\r\ndeploy half done\r\n") // finished, then drawn again
+	triggers_check(t, false)
+	testing.expect_value(tt, len(t.notify), 2)
+	feed(t, "a=>b\r\n")
+	triggers_check(t, true) // on screen and focused: no notification
+	testing.expect_value(tt, len(t.notify), 2)
+}
+
+@(test)
+test_recording_json :: proc(tt: ^testing.T) {
+	path := fmt.tprintf("%s/ko-rec-%d.cast", os.get_env("TMPDIR", context.temp_allocator) if os.get_env("TMPDIR", context.temp_allocator) != "" else "/tmp", os.get_pid())
+	f, err := os.open(path, {.Write, .Create, .Trunc})
+	testing.expect(tt, err == nil)
+	defer os.remove(path)
+	r := Recording{file = f}
+	record_event(&r, "o", transmute([]u8)string("a\"\\\x1b[1m\r\n\xe6\x97"))
+	record_event(&r, "o", transmute([]u8)string("\xa5\xff!"))
+	record_event(&r, "r", transmute([]u8)string("80x24"))
+	os.close(f)
+	data, _ := os.read_entire_file_from_path(path, context.temp_allocator)
+	lines := strings.split_lines(string(data), context.temp_allocator)
+	testing.expect(tt, strings.has_suffix(lines[0], `, "o", "a\"\\\u001b[1m\u000d\u000a"]`))
+	testing.expect(tt, strings.has_suffix(lines[1], ", \"o\", \"日\uFFFD!\"]"))
+	testing.expect(tt, strings.has_suffix(lines[2], `, "r", "80x24"]`))
+}
+
+@(test)
+test_ssh_args :: proc(tt: ^testing.T) {
+	a := ssh_args({"-p", "22", "me@host"})
+	testing.expect(tt, len(a) == 6 && a[1] == "-t" && a[4] == "me@host" && strings.has_prefix(a[5], "exec sh -c 'k="))
+	testing.expect(tt, len(a[5]) < 100_000 && strings.count(a[5], "'") == 2 && !strings.contains_any(a[5], "!\n"))
+	for plain in ([?][]string{{"host", "ls"}, {"-N", "host"}, {"-vN", "-L", "1:a:2", "host"}, {"-V"}, {"-O", "check", "host"}}) do testing.expect_value(tt, len(ssh_args(plain)), len(plain) + 1)
+	testing.expect_value(tt, len(ssh_args({"-lNils", "host"})), 5) // a user name, not -N
+	testing.expect_value(tt, command_place("kuraokami ssh -p 22 me@web").kind, command_place("ssh web").kind)
+
+	t := mk(20, 3)
+	defer {term_destroy(t); free(t)}
+	feed(t, "\x1b]7;file://localhost/here\x07\x1b]7;file://far.example/there\x07")
+	testing.expect_value(tt, t.cwd, "/here")
+}

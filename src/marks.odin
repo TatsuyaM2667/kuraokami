@@ -218,6 +218,7 @@ draw_pane_extras :: proc(n: ^Node, focus: bool) {
 	frac := n.scroll_vis - f32(off)
 	first := first_abs(t)
 	running := t.cmd_running
+	recording, everywhere := t.rec != nil, current_tab().broadcast
 	marks := make([dynamic]Mark, context.temp_allocator)
 	pinned: Mark
 	pin := false
@@ -278,6 +279,27 @@ draw_pane_extras :: proc(n: ^Node, focus: bool) {
 	if focus {
 		draw_hints(t, x0, y0, top, frac)
 		draw_copy_cursor(t, x0, y0, top, frac)
+	}
+	if everywhere || recording {
+		r := n.rect
+		x := f32(r.x + r.w - 10)
+		tag :: proc(x: ^f32, y: f32, s: string, c: u32) {
+			w := ui_text_width(s)
+			x^ -= w + 12
+			rounded_rect(&ren.ov, x^, y + 2, x^ + w + 12, y + f32(cfg.padding) - 2, 4, rgba(c))
+			_ = draw_ui_text(&ren.ov, x^ + 6, y + (f32(cfg.padding) - f32(fonts.ui_h)) / 2, s, rgba(cfg.bg))
+			x^ -= 6
+		}
+		if recording do tag(&x, f32(r.y), "録画中", cfg.palette[1])
+		if everywhere {
+			tag(&x, f32(r.y), "同時入力", cfg.palette[3])
+			c := fade(cfg.palette[3], 0.9)
+			x0, y0, x1, y1 := f32(r.x), f32(r.y), f32(r.x + r.w), f32(r.y + r.h)
+			quad(&ren.ov, x0, y0, x1, y0 + 2, c)
+			quad(&ren.ov, x0, y1 - 2, x1, y1, c)
+			quad(&ren.ov, x0, y0, x0 + 2, y1, c)
+			quad(&ren.ov, x1 - 2, y0, x1, y1, c)
+		}
 	}
 	flush(&ren.ov, fonts.atlas)
 }

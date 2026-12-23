@@ -157,6 +157,8 @@ kuraokami ctl wait $id idle 900          # 応答が終わるまで待つ
 | ターミナルで画像や動画を表示する | [画像と動画](https://kuraokami.pages.dev/#/images) |
 | Zed などのエディタで使う（`--shell`） | [エディタ連携](https://kuraokami.pages.dev/#/editors) |
 | クイックターミナル（`--quick`）などのコマンド | [コマンドライン](https://kuraokami.pages.dev/#/cli) |
+| 複数ペインへの同時入力、正規表現のトリガー、録画 | [日常の操作](https://kuraokami.pages.dev/#/everyday) |
+| SSH 先でもシェル統合を使う（`kuraokami ssh`） | [コマンドライン](https://kuraokami.pages.dev/#/cli) |
 | うまく動かないとき | [トラブルシューティング](https://kuraokami.pages.dev/#/troubleshooting) |
 | なぜ速いのか、どう作られているか | [速さの理論と実装](https://kuraokami.pages.dev/#/internals)、[全体アーキテクチャ](https://kuraokami.pages.dev/#/architecture) |
 | 信頼できない出力への対策 | [セキュリティモデル](https://kuraokami.pages.dev/#/security) |

@@ -266,6 +266,11 @@ Term :: struct {
 	pty:                                                                                                        Pty,
 	exited:                                                                                                     bool,
 	closing:                                                                                                    bool, // atomic: pane closed, the reader must stop touching the fd
+	rec:          ^Recording, // writing down what the program prints
+	trig_on:      bool, // lines above trig_at were checked for triggers
+	trig_at:      i64,
+	trig_last:    string, // latest notification of a trigger, and when
+	trig_time:    f64,
 	refs:                                                                                                       i32, // atomic: UI + reader + writer threads; the last one to let go frees the Term
 	wq:                                                                                                         [dynamic]u8, // pending input for the PTY (pty_queue.odin)
 	wmu:                                                                                                        sync.Mutex,
@@ -325,7 +330,10 @@ term_destroy :: proc(t: ^Term) {
 	delete(t.marks)
 	delete(t.reply)
 	delete(t.wq)
+	for m in t.notify do delete(m)
 	delete(t.notify)
+	delete(t.trig_last)
+	record_stop(t)
 	delete(t.cursors)
 	for c in t.contexts do delete(c.id)
 	delete(t.contexts)
@@ -607,6 +615,8 @@ ring_resize :: proc(t: ^Term, r: ^Ring, cap_, cols, rows, cy: int) -> (Ring, int
 term_resize :: proc(t: ^Term, cols, rows: int) {
 	if cols == t.cols && rows == t.rows do return
 	cols, rows := max(cols, 2), max(rows, 1)
+	if t.rec != nil do record_event(t.rec, "r", transmute([]u8)fmt.tprintf("%dx%d", cols, rows))
+	if cols != t.cols do t.trig_on = false // lines get new numbers
 	old_sb := t.primary.count - t.rows
 	np: Ring
 	pcy, pcx: int
@@ -1714,7 +1724,10 @@ osc_dispatch :: proc(t: ^Term) {
 		p := rest
 		if strings.has_prefix(p, "file://") {
 			p = p[7:]
-			if i := strings.index_byte(p, '/'); i >= 0 do p = p[i:]
+			if i := strings.index_byte(p, '/'); i >= 0 {
+				if !own_host(p[:i]) do return // the far end of an ssh: not a directory of this machine
+				p = p[i:]
+			}
 		}
 		delete(t.cwd)
 		t.cwd = percent_decode(p)

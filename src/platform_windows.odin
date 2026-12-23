@@ -173,3 +173,5 @@ run_lines :: proc(args: []string, data: rawptr, on_line: proc(data: rawptr, line
 attach_running :: proc() -> bool {return false}
 ctl_client :: proc(args: []string) -> int {fmt.eprintln("kuraokami ctl is not supported on Windows yet"); return 2}
 agent_state_cli :: proc(args: []string) -> int {fmt.eprintln("kuraokami agent-state is not supported on Windows yet"); return 2}
+
+own_host :: proc(name: string) -> bool {return true}

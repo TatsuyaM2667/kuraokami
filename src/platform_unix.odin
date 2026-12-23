@@ -530,3 +530,11 @@ cloexec :: proc(fd: i32) {
 	FD_CLOEXEC :: 1
 	posix.fcntl(posix.FD(fd), .SETFD, c.int(FD_CLOEXEC))
 }
+
+// Name in an OSC 7 URL: ours, or that of a machine whose directories mean nothing here.
+own_host :: proc(name: string) -> bool {
+	if name == "" || name == "localhost" do return true
+	buf: [256]u8
+	if posix.gethostname(raw_data(buf[:]), len(buf) - 1) != .OK do return true
+	return name == string(cstring(&buf[0]))
+}
