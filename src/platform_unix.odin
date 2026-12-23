@@ -88,6 +88,12 @@ pty_spawn :: proc(t: ^Term, cwd: string, argv_s: []string, env: [][2]string = ni
 	return true
 }
 
+// Whether there is something to read (or the end) within `ms`.
+pty_wait :: proc(t: ^Term, ms: i32) -> bool {
+	p := posix.pollfd{fd = posix.FD(t.pty.fd), events = {.IN}}
+	return posix.poll(&p, 1, ms) != 0 // an error counts: read reports it
+}
+
 pty_read :: proc(t: ^Term, buf: []u8) -> int {
 	return int(read(t.pty.fd, raw_data(buf), uint(len(buf))))
 }
@@ -307,13 +313,57 @@ quick_cleanup :: proc() {
 
 // Run a helper (no shell) and return its stdout, at most `limit` bytes. Used for ffmpeg.
 run_capture :: proc(args: []string, limit: int) -> ([]u8, bool) {
-	if len(args) == 0 do return nil, false
+	fd, pid, ok := spawn_piped(args)
+	if !ok do return nil, false
+	defer posix.close(fd)
+	out := make([dynamic]u8)
+	buf: [65536]u8
+	for {
+		n := read(i32(fd), &buf[0], len(buf))
+		if n <= 0 do break
+		if len(out) + int(n) > limit {kill(pid, 9); delete(out); return nil, false}
+		append(&out, ..buf[:n])
+	}
+	return out[:], len(out) > 0
+}
+
+// The same, line by line while the program runs.
+run_lines :: proc(args: []string, data: rawptr, on_line: proc(data: rawptr, line: string)) {
+	fd, _, ok := spawn_piped(args)
+	if !ok do return
+	defer posix.close(fd)
+	line := make([dynamic]u8, context.temp_allocator)
+	buf: [256]u8
+	for {
+		n := read(i32(fd), &buf[0], len(buf))
+		if n <= 0 do break
+		for c in buf[:n] {
+			if c == '\n' {
+				on_line(data, string(line[:]))
+				clear(&line)
+			} else if len(line) < 4096 do append(&line, c)
+		}
+	}
+}
+
+NOTES_INTERACTIVE :: ODIN_OS != .Darwin // notify-send reports clicks, osascript does not
+
+// shortcut: closing through dbus-send; without it a program cannot take its notification back.
+note_close :: proc(os_id: int) {
+	spawn_detached({"dbus-send", "--session", "--type=method_call", "--dest=org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications.CloseNotification", fmt.tprintf("uint32:%d", os_id)})
+}
+
+@(private = "file")
+spawn_piped :: proc(args: []string) -> (out: posix.FD, child: i32, ok: bool) {
+	if len(args) == 0 do return
 	argv := make([]cstring, len(args) + 1, context.temp_allocator)
 	for a, i in args do argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 	fds: [2]posix.FD
-	if posix.pipe(&fds) != .OK do return nil, false
+	if posix.pipe(&fds) != .OK do return
+	posix.fcntl(fds[0], .SETFD, i32(posix.FD_CLOEXEC)) // shells started meanwhile must not hold it
+	posix.fcntl(fds[1], .SETFD, i32(posix.FD_CLOEXEC))
 	pid := fork()
-	if pid < 0 {posix.close(fds[0]); posix.close(fds[1]); return nil, false}
+	if pid < 0 {posix.close(fds[0]); posix.close(fds[1]); return}
 	if pid == 0 {
 		posix.dup2(fds[1], 1)
 		posix.close(fds[0])
@@ -322,16 +372,7 @@ run_capture :: proc(args: []string, limit: int) -> ([]u8, bool) {
 		_exit(127)
 	}
 	posix.close(fds[1])
-	defer posix.close(fds[0])
-	out := make([dynamic]u8)
-	buf: [65536]u8
-	for {
-		n := read(i32(fds[0]), &buf[0], len(buf))
-		if n <= 0 do break
-		if len(out) + int(n) > limit {kill(pid, 9); delete(out); return nil, false}
-		append(&out, ..buf[:n])
-	}
-	return out[:], len(out) > 0
+	return fds[0], pid, true
 }
 
 // Replace this process with the shell (used by --shell).
@@ -405,23 +446,15 @@ ctl_cleanup :: proc(path: string) {
 	if path != "" do _ = posix.unlink(strings.clone_to_cstring(path, context.temp_allocator))
 }
 
-// `kuraokami ctl ...`: send args to $KURAOKAMI_SOCKET and print the reply.
-ctl_client :: proc(args: []string) -> int {
-	path := os.get_env("KURAOKAMI_SOCKET", context.temp_allocator)
-	if path == "" {
-		fmt.eprintln("kuraokami ctl: KURAOKAMI_SOCKET is not set (run this inside a kuraokami pane)")
-		return 2
-	}
+ctl_request :: proc(path: string, args: []string) -> (reply: string, ok: bool) {
 	addr: posix.sockaddr_un
-	if len(path) >= len(addr.sun_path) do return 2
+	if len(path) >= len(addr.sun_path) do return
 	addr.sun_family = .UNIX
 	for i in 0 ..< len(path) do addr.sun_path[i] = c.char(path[i])
 	fd := posix.socket(.UNIX, .STREAM)
-	if fd < 0 || posix.connect(fd, (^posix.sockaddr)(&addr), size_of(addr)) != .OK {
-		fmt.eprintln("kuraokami ctl: cannot connect to", path)
-		return 2
-	}
+	if fd < 0 do return
 	defer posix.close(fd)
+	if posix.connect(fd, (^posix.sockaddr)(&addr), size_of(addr)) != .OK do return
 	msg := strings.join(args, "\x00", context.temp_allocator)
 	ctl_write(i32(fd), msg)
 	_ = posix.shutdown(fd, .WR)
@@ -432,7 +465,36 @@ ctl_client :: proc(args: []string) -> int {
 		if n <= 0 do break
 		append(&out, ..buf[:n])
 	}
-	reply := string(out[:])
+	return string(out[:]), true
+}
+
+// Asks the running instances to show the window they closed (detach.odin). True: one did.
+attach_running :: proc() -> bool {
+	own := ctl_socket_path()
+	dir := own[:strings.last_index_byte(own, '/')]
+	d := posix.opendir(strings.clone_to_cstring(dir, context.temp_allocator))
+	if d == nil do return false
+	defer posix.closedir(d)
+	for e := posix.readdir(d); e != nil; e = posix.readdir(d) {
+		name := string(cstring(&e.d_name[0]))
+		if !strings.has_prefix(name, "kuraokami-") || !strings.has_suffix(name, ".sock") || strings.contains(name, "quick") do continue
+		if r, ok := ctl_request(fmt.tprintf("%s/%s", dir, name), {"attach"}); ok && r == "ok\n" do return true
+	}
+	return false
+}
+
+// `kuraokami ctl ...`: send args to $KURAOKAMI_SOCKET and print the reply.
+ctl_client :: proc(args: []string) -> int {
+	path := os.get_env("KURAOKAMI_SOCKET", context.temp_allocator)
+	if path == "" {
+		fmt.eprintln("kuraokami ctl: KURAOKAMI_SOCKET is not set (run this inside a kuraokami pane)")
+		return 2
+	}
+	reply, ok := ctl_request(path, args)
+	if !ok {
+		fmt.eprintln("kuraokami ctl: cannot connect to", path)
+		return 2
+	}
 	if strings.has_prefix(reply, "error:") {
 		fmt.eprint(reply)
 		return 1

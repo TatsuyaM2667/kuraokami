@@ -71,7 +71,7 @@ fuzz_token :: proc(b: ^strings.Builder) {
 		fmt.sbprintf(b, "\x1b[%d;%dr", rand.int_max(50) - 5, rand.int_max(50) - 5)
 		if rand.int_max(2) == 0 do fmt.sbprintf(b, "\x1b[%d;%ds", rand.int_max(150), rand.int_max(150))
 	case 12: // OSC
-		strings.write_string(b, fuzz_pick({"\x1b]0;", "\x1b]2;", "\x1b]8;;", "\x1b]8;id=x;", "\x1b]4;", "\x1b]10;", "\x1b]11;?", "\x1b]52;c;", "\x1b]7;file://", "\x1b]133;", "\x1b]7700;", "\x1b]1337;", "\x1b]9;", "\x1b]777;notify;"}))
+		strings.write_string(b, fuzz_pick({"\x1b]0;", "\x1b]2;", "\x1b]8;;", "\x1b]8;id=x;", "\x1b]4;", "\x1b]10;", "\x1b]11;?", "\x1b]52;c;", "\x1b]7;file://", "\x1b]133;", "\x1b]7700;", "\x1b]1337;", "\x1b]9;", "\x1b]9;4;", "\x1b]777;notify;", "\x1b]99;", "\x1b]99;i=1:d=0:p=buttons;", "\x1b]3008;start=", "\x1b]3008;end=", "\x1b]5522;type=write", "\x1b]5522;type=wdata:mime=QQ==;", "\x1b]5522;type=walias:mime=QQ==;", "\x1b]5522;type=read;"}))
 		strings.write_string(b, fuzz_pick({"", "title", "http://x/", "A;", "B", "D;1", "1;rgb:ff/00/00", "?", "aGVsbG8=", "working", "\x07", "x\x1b"}))
 		strings.write_string(b, fuzz_pick({"\x07", "\x1b\\", "", "\x9c"}))
 	case 13: // kitty graphics, inline (no files: t=d only)
@@ -83,7 +83,7 @@ fuzz_token :: proc(b: ^strings.Builder) {
 		strings.write_string(b, fuzz_pick({"#0;2;100;0;0#0~~@@", "\"1;1;4;4#1!10~-~", "!99999~", "#999;2;1;1;1", "$-$-", "\"0;0;0;0"}))
 		strings.write_string(b, fuzz_pick({"\x1b\\", "", "\x9c"}))
 	case 15: // DCS queries and REP
-		strings.write_string(b, fuzz_pick({"\x1bP$qm\x1b\\", "\x1bP$qr\x1b\\", "\x1bP+q544e\x1b\\", "x\x1b[99999b", "\x1b[0b", "\x1b[?u", "\x1b[>1u", "\x1b[=1;1u", "\x1b[<u"}))
+		strings.write_string(b, fuzz_pick({"\x1bP$qm\x1b\\", "\x1bP$qr\x1b\\", "\x1bP+q544e\x1b\\", "x\x1b[99999b", "\x1b[0b", "\x1b[?u", "\x1b[>1u", "\x1b[=1;1u", "\x1b[<u", "\x1b[>1;4;2:3:3 q", "\x1b[>0;4:0:0:9:99999 q", "\x1b[>29;:;0;2:: q", "\x1b[>40;2:1 q", "\x1b[4:3;58:5:1mu"}))
 	}
 }
 
@@ -131,6 +131,11 @@ test_fuzz_parser :: proc(tt: ^testing.T) {
 			term_feed(t, transmute([]u8)s[off:off + k])
 			fmt.sbprintf(&steps, "; feed %q", s[off:off + k])
 			off += k
+			if rand.int_max(8) == 0 { 	// the scrollback is packed whenever the pane is quiet
+				t.pack_pos = 0
+				for term_pack(t, 1000) {}
+				fmt.sbprint(&steps, "; pack")
+			}
 			if rand.int_max(16) == 0 {
 				c, r := 1 + rand.int_max(130), 1 + rand.int_max(45)
 				term_resize(t, c, r)

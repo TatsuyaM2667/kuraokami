@@ -44,7 +44,6 @@ io :: proc(s, start, dur: f32) -> f32 {
 	return t * t * (3 - 2 * t)
 }
 
-@(private = "file")
 fade :: proc(c: u32, a: f32) -> [4]u8 {return rgba(c, u8(clamp(a, 0, 1) * 255))}
 
 draw_splashes :: proc() {

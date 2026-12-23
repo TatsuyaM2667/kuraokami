@@ -5,6 +5,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:time"
+import sdl "vendor:sdl3"
 
 Config :: struct {
 	font_family:        string,
@@ -16,6 +17,17 @@ Config :: struct {
 	opacity_cells:      bool, // translucent colored cell backgrounds too (like ghostty background-opacity-cells)
 	palette:            [16]u32,
 	opacity:            f32,
+	theme_auto:         bool, // theme = light:...,dark:...
+	background_image:   string,
+	background_image_opacity: f32,
+	background_fit:     Bg_Fit,
+	background_blur:    bool,
+	scrollbar:          bool,
+	command_marks:      bool, // success / failure marks in the margin
+	sticky_command:     bool, // pinned command line while scrolled back
+	editor:             string, // opens "file:line"; "" = $VISUAL, $EDITOR, or one that is installed
+	keep_running:       Keep_Running,
+	worktree_agent:     string,
 	scrollback:         int,
 	shell:              string,
 	padding:            int,
@@ -62,6 +74,9 @@ Config :: struct {
 	binds:              [dynamic]Keybind,
 }
 
+// What closing the window does to the programs in it.
+Keep_Running :: enum u8 {Never, Busy, Always}
+
 NO_COLOR :: u32(0xFFFFFFFF)
 
 // Default look: deep navy glass (matches the ame-shell Ghostty setup).
@@ -102,6 +117,10 @@ config_defaults :: proc() {
 		cursor_style       = 6,
 		palette            = DEFAULT_PALETTE,
 		opacity            = 0.7,
+		background_image_opacity = 0.35,
+		scrollbar          = true,
+		command_marks      = true,
+		sticky_command     = true,
 		scrollback         = 10000,
 		padding            = 24,
 		copy_on_select     = true,
@@ -206,6 +225,29 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			cfg.opacity_cells = parse_bool(v)
 		case "background-opacity":
 			if f, ok := strconv.parse_f32(v); ok do cfg.opacity = clamp(f, 0, 1)
+		case "background-image":
+			cfg.background_image = strings.clone(v)
+		case "background-image-opacity":
+			if f, ok := strconv.parse_f32(v); ok do cfg.background_image_opacity = clamp(f, 0, 1)
+			else do bad = true
+		case "background-image-fit":
+			bad = true
+			for name, f in BG_FITS do if name == v do cfg.background_fit, bad = f, false
+		case "background-blur":
+			cfg.background_blur = parse_bool(v)
+		case "scrollbar":
+			cfg.scrollbar = parse_bool(v)
+		case "command-marks":
+			cfg.command_marks = parse_bool(v)
+		case "sticky-command":
+			cfg.sticky_command = parse_bool(v)
+		case "editor":
+			cfg.editor = strings.clone(v)
+		case "keep-running":
+			if v == "busy" do cfg.keep_running = .Busy
+			else do cfg.keep_running = .Always if parse_bool(v) else .Never
+		case "agent-worktree-command":
+			cfg.worktree_agent = strings.clone(v)
 		case "scrollback-limit":
 			if n, ok := strconv.parse_int(v); ok do cfg.scrollback = clamp(n, 0, 1_000_000)
 		case "command", "shell":
@@ -239,6 +281,11 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			}
 		case "theme":
 			if !allow_theme {bad = true; break}
+			v := v
+			if light, dark, two := theme_pair(v); two {
+				cfg.theme_auto = true
+				v = light if sdl.GetSystemTheme() == .LIGHT else dark
+			} else do cfg.theme_auto = false
 			src, ok := theme_source(v)
 			if ok do cfg.selection_fg = NO_COLOR // themes without selection-foreground keep the text color
 			if !ok {append(errs, fmt.tprintf("unknown theme %q", v)); continue}
@@ -352,6 +399,16 @@ theme_source :: proc(name: string) -> (string, bool) {
 	if err == nil do return string(data), true
 	for th in BUILTIN_THEMES do if th.name == name do return th.src, true
 	return "", false
+}
+
+// "light:NAME,dark:NAME" in either order.
+theme_pair :: proc(v: string) -> (light, dark: string, ok: bool) {
+	for part in strings.split(v, ",", context.temp_allocator) {
+		p := strings.trim_space(part)
+		if strings.has_prefix(p, "light:") do light = strings.trim_space(p[6:])
+		else if strings.has_prefix(p, "dark:") do dark = strings.trim_space(p[5:])
+	}
+	return light, dark, light != "" && dark != ""
 }
 
 Theme :: struct {
@@ -497,6 +554,52 @@ palette = 12=#81a1c1
 palette = 13=#b48ead
 palette = 14=#8fbcbb
 palette = 15=#eceff4`,
+	},
+	{
+		"catppuccin-latte",
+		`background = #eff1f5
+foreground = #4c4f69
+cursor-color = #dc8a78
+selection-background = #acb0be
+palette = 0=#5c5f77
+palette = 1=#d20f39
+palette = 2=#40a02b
+palette = 3=#df8e1d
+palette = 4=#1e66f5
+palette = 5=#ea76cb
+palette = 6=#179299
+palette = 7=#acb0be
+palette = 8=#6c6f85
+palette = 9=#d20f39
+palette = 10=#40a02b
+palette = 11=#df8e1d
+palette = 12=#1e66f5
+palette = 13=#ea76cb
+palette = 14=#179299
+palette = 15=#bcc0cc`,
+	},
+	{
+		"solarized-light",
+		`background = #fdf6e3
+foreground = #657b83
+cursor-color = #586e75
+selection-background = #eee8d5
+palette = 0=#073642
+palette = 1=#dc322f
+palette = 2=#859900
+palette = 3=#b58900
+palette = 4=#268bd2
+palette = 5=#d33682
+palette = 6=#2aa198
+palette = 7=#eee8d5
+palette = 8=#002b36
+palette = 9=#cb4b16
+palette = 10=#586e75
+palette = 11=#657b83
+palette = 12=#839496
+palette = 13=#6c71c4
+palette = 14=#93a1a1
+palette = 15=#fdf6e3`,
 	},
 	{
 		"solarized-dark",

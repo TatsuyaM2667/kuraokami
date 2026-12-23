@@ -14,6 +14,7 @@ Palette_Kind :: enum u8 {
 	Theme,
 	Shader,
 	Session,
+	Notice,
 }
 
 Palette_Item :: struct {
@@ -72,6 +73,15 @@ ACTION_LABELS := [Action]string {
 	.Sort_Tabs         = "タブをフォルダごとに並べる",
 	.Close_Other_Tabs  = "ほかのタブを閉じる（実行中は残す）",
 	.Close_Tabs_Right  = "右側のタブを閉じる（実行中は残す）",
+	.Hints             = "ヒント: 画面のリンク・ファイル・ハッシュを文字キーで選ぶ",
+	.Hints_Open        = "ヒント: 選んで開く",
+	.Copy_Mode         = "コピーモード（キーボードで選択）",
+	.Select_Output     = "コマンドの出力を選択（もう一度で 1 つ前）",
+	.Copy_Output       = "直前のコマンドの出力をコピー",
+	.Next_Unread       = "未読の通知・入力待ちのペインへ",
+	.Notifications     = "通知の一覧",
+	.Agent_Worktree    = "新しい git worktree で AI エージェントを始める",
+	.Detach_Window     = "ウィンドウを閉じて裏で動かし続ける",
 	.Unbind            = "",
 }
 
@@ -92,6 +102,7 @@ palette_items :: proc() -> []Palette_Item {
 			},
 		)
 	}
+	#reverse for n in app.notices do append(&items, Palette_Item{label = notice_label(n), kind = .Notice, arg = n.pane})
 	for s, i in app.saved do append(&items, Palette_Item{label = s.label, kind = .Session, arg = i})
 	for th in BUILTIN_THEMES do append(&items, Palette_Item{label = fmt.tprintf("テーマ: %s", th.name), kind = .Theme, name = th.name})
 	for sh in BUILTIN_SHADERS do append(&items, Palette_Item{label = fmt.tprintf("シェーダー: %s", sh.name), kind = .Shader, name = fmt.tprintf("builtin:%s", sh.name)})
@@ -112,7 +123,7 @@ palette_match :: proc(it: Palette_Item, q: []rune) -> bool {
 }
 
 palette_filtered :: proc() -> []Palette_Item {
-	if app.renaming != nil do return nil
+	if app.renaming != nil || app.naming_worktree do return nil
 	out := make([dynamic]Palette_Item, context.temp_allocator)
 	for it in palette_items() do if palette_match(it, app.palette_text[:]) do append(&out, it)
 	return out[:]
@@ -134,7 +145,7 @@ bind_label :: proc(a: Action, arg: int) -> string {
 
 palette_open :: proc() {
 	sessions_scan()
-	app.renaming = nil
+	app.renaming, app.naming_worktree = nil, false
 	app.palette_on = true
 	clear(&app.palette_text)
 	app.palette_sel = 0
@@ -146,9 +157,13 @@ refresh_term_colors :: proc() {
 	for tab in app.tabs do for_leaves(tab.root, proc(n: ^Node, _: rawptr) {
 			t := n.term
 			sync.mutex_lock(&t.mu)
+			before := color_scheme_report(t)
 			palette_reset(t)
 			t.dirty = true
+			report := color_scheme_report(t)
+			tell := t.color_notify && report != before // mode 2031
 			sync.mutex_unlock(&t.mu)
+			if tell do pty_write(t, transmute([]u8)report)
 		}, nil)
 	app.redraw = true
 }
@@ -173,6 +188,9 @@ palette_run :: proc(it: Palette_Item) {
 		)
 	case .Session:
 		session_open(it.arg)
+	case .Notice:
+		if n, tab := find_pane(it.arg); n != nil do focus_pane(tab, n)
+		else do show_toast("このペインはもう閉じています")
 	case .Shader:
 		cfg.custom_shader = strings.clone(it.name)
 		if e := post_shader_load(cfg.custom_shader); e != "" do show_toast(e)
@@ -182,6 +200,12 @@ palette_run :: proc(it: Palette_Item) {
 palette_key :: proc(e: sdl.KeyboardEvent) {
 	items := palette_filtered()
 	if app.renaming != nil && (e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {rename_done(); app.redraw = true; return}
+	if app.naming_worktree && (e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {
+		app.palette_on, app.naming_worktree = false, false
+		if _, err := worktree_open(utf8.runes_to_string(app.palette_text[:], context.temp_allocator)); err != "" do show_toast(err)
+		app.redraw = true
+		return
+	}
 	switch e.key {
 	case sdl.K_ESCAPE:
 		app.palette_on = false
@@ -199,7 +223,7 @@ palette_key :: proc(e: sdl.KeyboardEvent) {
 }
 
 palette_text_input :: proc(text: string) {
-	for r in text do append(&app.palette_text, r if app.renaming != nil else unicode.to_lower(r))
+	for r in text do append(&app.palette_text, r if app.renaming != nil || app.naming_worktree else unicode.to_lower(r))
 	app.palette_sel = 0
 	app.redraw = true
 }
@@ -222,7 +246,7 @@ palette_draw :: proc(w, h: int) {
 		&ren.ov,
 		x,
 		y,
-		truncate_cells(fmt.tprintf("%s %s%s▏", "タブの名前:" if app.renaming != nil else "❯", query, app.preedit), cols),
+		truncate_cells(fmt.tprintf("%s %s%s▏", "タブの名前:" if app.renaming != nil else "新しいブランチの名前:" if app.naming_worktree else "❯", query, app.preedit), cols),
 		cfg.fg,
 		box_bg,
 	)
@@ -241,5 +265,5 @@ palette_draw :: proc(w, h: int) {
 		if keys != "" do draw_text(&ren.ov, x + bw - f32((strings.rune_count(keys) + 1) * cw), y, keys, mix(fg, bg, 0.4), bg)
 		y += f32(ch)
 	}
-	if len(items) == 0 do draw_text(&ren.ov, x, y, " Enter で決定（空なら自動の名前に戻る）" if app.renaming != nil else " 該当なし", mix(cfg.fg, box_bg, 0.4), box_bg)
+	if len(items) == 0 do draw_text(&ren.ov, x, y, " Enter で決定（空なら自動の名前に戻る）" if app.renaming != nil else " Enter で worktree とブランチを作り、エージェントを始める" if app.naming_worktree else " 該当なし", mix(cfg.fg, box_bg, 0.4), box_bg)
 }

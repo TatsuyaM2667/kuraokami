@@ -31,6 +31,12 @@ Node :: struct {
 	anim_init:      bool,
 	splash:         f64, // when the agent launch animation started (0: none)
 	splash_kind:    Agent_Kind,
+	scroll_time:    f64, // last time the view moved through the scrollback (scrollbar)
+	// sidebar (pane_info.odin)
+	unread:         f64, // since when something here waits to be seen (0: nothing)
+	branch:         string,
+	ports:          [6]u16,
+	place:          Place, // ssh, container, root (protocols.odin)
 }
 
 Tab :: struct {
@@ -39,6 +45,7 @@ Tab :: struct {
 	agent_state: Agent_State, // most urgent agent state in this tab (tab bar icon)
 	agent_kind:    Agent_Kind, // which agent that is (its icon); copied, so no string outlives the Term
 	agent_initial: rune,
+	progress:    Progress, // OSC 9;4 of its panes, the most important one
 	zoom:        ^Node, // pane blown up to the whole tab (tmux-style zoom); only while it has the focus
 }
 
@@ -69,6 +76,18 @@ App :: struct {
 	search_text:                                        [dynamic]rune,
 	search_cur:                                         [2]i64,
 	search_count:                                       int,
+	search_lines:                                       [dynamic]i64, // lines with a match, for the scrollbar
+	hints:                                              Hint_Mode,
+	copy:                                               Copy_Mode,
+	sb_drag:                                            ^Node, // pane whose scrollbar is being dragged
+	sb_grab:                                            f32,
+	sticky:                                             Sticky, // the pinned command line on screen
+	notices:                                            [dynamic]Notice,
+	branch_time, ports_time:                            f64,
+	note_budget, note_time:                             f64,
+	paste_count:                                        int,
+	close_requested:                                    bool, // the window's close button, not a signal
+	naming_worktree:                                    bool, // the palette asks for a branch name
 	// animation clocks (seconds)
 	t0, now, last_frame:                                f64,
 	start_time:                                         f64,
@@ -120,6 +139,7 @@ quick_show :: proc() {
 	_ = sdl.ShowWindow(app.window)
 	_ = sdl.RaiseWindow(app.window)
 	app.quick_hidden = false
+	if cfg.background_blur do _ = window_blur(app.window, true) // the surface may be a new one
 	app.start_time, app.season_start = app.now, app.now // replay the fade-in
 	app.redraw = true
 }
@@ -147,6 +167,7 @@ reader_proc :: proc(t: ^Term) {
 	out := make([dynamic]u8)
 	defer delete(out)
 	for {
+		pack_when_quiet(t)
 		n := pty_read(t, buf[:])
 		if n <= 0 || sync.atomic_load(&t.closing) {
 			sync.mutex_lock(&t.mu)
@@ -278,20 +299,25 @@ switch_tab :: proc(i: int) {
 	layout()
 }
 
+// Shows a new terminal in its own tab.
+add_tab :: proc(t: ^Term) {
+	n := new(Node)
+	n.term = t
+	tab := new(Tab)
+	tab.root, tab.focus = n, n
+	append(&app.tabs, tab)
+	if len(app.tabs) > 1 do switch_tab(len(app.tabs) - 1)
+	layout()
+}
+
 new_tab :: proc() {
 	// The first terminal starts in working-directory (home by default), not wherever the launcher
 	// happened to run us; later tabs follow the current tab like a browser.
 	cwd := shell_cwd(focused()) if len(app.tabs) > 0 else start_dir()
 	t := new_term(cwd)
 	if t == nil {show_toast("failed to start shell"); return}
-	n := new(Node)
-	n.term = t
-	tab := new(Tab)
-	tab.root, tab.focus = n, n
-	append(&app.tabs, tab)
 	app.season_start = app.now
-	if len(app.tabs) > 1 do switch_tab(len(app.tabs) - 1)
-	layout()
+	add_tab(t)
 }
 
 split :: proc(vertical: bool) {
@@ -359,6 +385,11 @@ detach_leaf :: proc(tab: ^Tab, leaf: ^Node) -> bool {
 close_leaf :: proc(tab: ^Tab, leaf: ^Node) -> bool {
 	t := leaf.term
 	if app.sel.term == t do app.sel = {}
+	if app.hints.term == t do hints_close()
+	if app.copy.term == t do copy_close()
+	if app.sb_drag == leaf do app.sb_drag = nil
+	if app.sticky.node == leaf do app.sticky = {}
+	delete(leaf.branch)
 	pty_close(t)
 	term_stop(t)
 	// GPU textures belong to this (GL) thread: release them before the Term can be freed.
@@ -465,6 +496,7 @@ layout_node :: proc(n: ^Node, r: Rect) {
 		if changed {
 			pty_resize(t)
 			if app.sel.term == t do app.sel = {}
+			if app.hints.term == t do hints_close() // its positions are gone
 			n.scroll_vis = 0
 		}
 		return
@@ -517,15 +549,12 @@ apply_config :: proc() {
 	errs := config_load()
 	if cfg.season != season || cfg.season_seconds != secs do app.season_start = app.now // show the new one
 	set_font_size(cfg.font_size)
-	for tab in app.tabs do for_leaves(tab.root, proc(n: ^Node, _: rawptr) {
-			t := n.term
-			sync.mutex_lock(&t.mu)
-			palette_reset(t)
-			t.dirty = true
-			sync.mutex_unlock(&t.mu)
-		}, nil)
+	refresh_term_colors()
+	background_load()
+	blur_ok := window_blur(app.window, cfg.background_blur)
 	if e := post_shader_load(cfg.custom_shader); e != "" do show_toast(e)
 	else if len(errs) > 0 do show_toast(fmt.tprintf("config: %s", strings.join(errs, " / ", context.temp_allocator)))
+	else if !blur_ok do show_toast("background-blur はこの環境では使えません")
 	else do show_toast("config reloaded")
 	layout()
 }
@@ -601,6 +630,8 @@ anim_tick :: proc(dt: f64) -> bool {
 				n.trail[i] = approach(n.trail[i], n.cur_vis[i], ctx.dt, 0.06, 0.5)
 			}
 			if !cfg.cursor_trail do n.trail = n.cur_vis
+			if n.scroll_vis != voff do n.scroll_time = app.now
+			if a := app.now - n.scroll_time; cfg.scrollbar && n.scroll_time > 0 && a >= SCROLLBAR_HOLD && a < SCROLLBAR_HOLD + SCROLLBAR_FADE do ctx.active = true
 			n.scroll_vis = approach(
 				n.scroll_vis,
 				voff,
@@ -681,6 +712,7 @@ draw_tab :: proc(tab: ^Tab, active: bool, blink: f32) {
 			}
 			sync.mutex_unlock(&t.mu)
 			draw_term(t, r, leaf_opts(n, n == ctx.tab.focus && ctx.active, ctx.blink))
+			draw_pane_extras(n, n == ctx.tab.focus && ctx.active)
 		}, &ctx)
 	scissor(0, 0, ren.width, ren.height)
 	draw_dividers(view_root(tab))
@@ -749,6 +781,10 @@ draw_overlay_ui :: proc(w, h: int) {
 		draw_text(&ren.ov, x, f32(leaf.rect.y + 4), label, cfg.bg, mix(cfg.fg, cfg.cursor, 0.3))
 	}
 	if app.palette_on do palette_draw(w, h)
+	if m := mode_label(); m != "" {
+		label := truncate_cells(m, max(1, w / fonts.cell_w - 2))
+		draw_text(&ren.ov, (f32(w) - f32(text_cells(label) * fonts.cell_w)) / 2, f32(h - fonts.cell_h - 6), label, cfg.bg, mix(cfg.fg, cfg.palette[3], 0.5))
+	}
 	if app.hover_url != "" {
 		label := truncate_cells(
 			fmt.tprintf(" リンク: %s ", app.hover_url),
@@ -766,7 +802,7 @@ draw_overlay_ui :: proc(w, h: int) {
 			draw_text(
 				&ren.ov,
 				(f32(w) - mw) / 2,
-				f32(h - fonts.cell_h * 2) + slide,
+				f32(h - fonts.cell_h * (2 if mode_label() == "" else 3)) + slide - (0 if mode_label() == "" else 4),
 				msg,
 				cfg.bg,
 				cfg.fg,
@@ -792,6 +828,7 @@ render :: proc() {
 	blink, _ := blink_alpha()
 	for {
 		frame_begin(int(w), int(h))
+		draw_background(int(w), int(h))
 		p := ease_out((app.now - app.tab_anim_start) / 0.25)
 		if cfg.animation && app.tab_prev >= 0 && app.tab_prev < len(app.tabs) && p < 1 {
 			set_offset(-app.tab_dir * p * f32(w))
@@ -959,13 +996,13 @@ scroll_lines :: proc(t: ^Term, n: int) {
 jump_prompt :: proc(t: ^Term, dir: int) {
 	sync.mutex_lock(&t.mu)
 	defer sync.mutex_unlock(&t.mu)
-	if t.use_alt || len(t.prompts) == 0 do return
+	if t.use_alt || len(t.marks) == 0 do return
 	top := view_abs(t, 0)
 	target: i64 = -1
 	if dir < 0 {
-		for i := len(t.prompts) - 1; i >= 0; i -= 1 do if t.prompts[i] < top {target = t.prompts[i]; break}
+		for i := len(t.marks) - 1; i >= 0; i -= 1 do if t.marks[i].prompt < top {target = t.marks[i].prompt; break}
 	} else {
-		for p in t.prompts do if p > top {target = p; break}
+		for m in t.marks do if m.prompt > top {target = m.prompt; break}
 	}
 	if target < 0 do return
 	scroll_view(t, int(top - target))
@@ -1004,11 +1041,11 @@ run_action :: proc(b: Keybind) {
 	switch b.action {
 	case .None, .Unbind:
 	case .Copy:
-		if s := selection_text(); s != "" do _ = sdl.SetClipboardText(strings.clone_to_cstring(s, context.temp_allocator))
+		set_clipboard(selection_text())
 	case .Paste:
-		if p := sdl.GetClipboardText(); p != nil {paste(string(cstring(p))); sdl.free(p)}
+		paste_clipboard(false)
 	case .Paste_Selection:
-		if p := sdl.GetPrimarySelectionText(); p != nil {paste(string(cstring(p))); sdl.free(p)}
+		paste_clipboard(true)
 	case .Select_All:
 		sync.mutex_lock(&t.mu)
 		app.sel = {
@@ -1073,16 +1110,7 @@ run_action :: proc(b: Keybind) {
 		os.make_directory_all(config_dir())
 		if !os.exists(config_path()) do _ = os.write_entire_file(config_path(), transmute([]u8)string(SAMPLE_CONFIG))
 		ed := os.get_env("EDITOR", context.temp_allocator)
-		t2 := new_term("", {ed if ed != "" else "vi", config_path()})
-		if t2 != nil {
-			n := new(Node)
-			n.term = t2
-			tab := new(Tab)
-			tab.root, tab.focus = n, n
-			append(&app.tabs, tab)
-			switch_tab(len(app.tabs) - 1)
-			layout()
-		}
+		if t2 := new_term("", {ed if ed != "" else "vi", config_path()}); t2 != nil do add_tab(t2)
 	case .Reload_Config:
 		apply_config()
 	case .Toggle_Agents:
@@ -1111,6 +1139,27 @@ run_action :: proc(b: Keybind) {
 		toggle_zoom(current_tab())
 	case .Command_Palette:
 		palette_open()
+	case .Hints:
+		hints_open(.Copy)
+	case .Hints_Open:
+		hints_open(.Open)
+	case .Copy_Mode:
+		copy_open()
+	case .Select_Output:
+		select_output(t)
+	case .Copy_Output:
+		copy_output(t)
+	case .Next_Unread:
+		next_unread()
+	case .Notifications:
+		if len(app.notices) == 0 {show_toast("通知はまだありません"); return}
+		palette_open()
+		append(&app.palette_text, '通', '知')
+	case .Agent_Worktree:
+		palette_open()
+		app.naming_worktree = true
+	case .Detach_Window:
+		window_detach()
 	case .Search:
 		app.search_on = true
 		clear(&app.search_text)
@@ -1127,6 +1176,7 @@ run_action :: proc(b: Keybind) {
 }
 
 SAMPLE_CONFIG :: `# kuraokami config (hot-reloaded on save)
+# theme = light:catppuccin-latte,dark:kuraokami   # follow the desktop
 # theme = tokyonight          # tokyonight catppuccin-mocha dracula gruvbox-dark nord solarized-dark
 # font-family = JetBrainsMono Nerd Font Mono
 # font-size = 12
@@ -1142,6 +1192,10 @@ SAMPLE_CONFIG :: `# kuraokami config (hot-reloaded on save)
 # custom-shader = builtin:aurora   # builtin:crt builtin:aurora builtin:cursor-glow or a .glsl path
 # season-effect = auto         # off auto snow christmas sakura fireflies momiji
 # season-effect-seconds = 30   # 0 = never stops
+# background-image = ~/Pictures/x.png
+# background-blur = true       # Wayland: GNOME 51, KDE Plasma
+# editor = zed                 # Ctrl+click or hints on "file:line"; default $VISUAL, $EDITOR, or one that is installed
+# keep-running = busy          # closing the window keeps running programs alive: false busy true
 # startup-fetch = true
 # keybind = ctrl+shift+d=split_right
 `
@@ -1201,6 +1255,7 @@ search_changed :: proc() {
 	t := focused()
 	sync.mutex_lock(&t.mu)
 	app.search_count = 0
+	clear(&app.search_lines)
 	ms := make([dynamic][2]int, context.temp_allocator)
 	if len(app.search_text) > 0 {
 		r := screen(t)
@@ -1208,6 +1263,7 @@ search_changed :: proc() {
 			clear(&ms)
 			line_matches(t, ring_line(r, i), app.search_text[:], &ms)
 			app.search_count += len(ms)
+			if len(ms) > 0 && len(app.search_lines) < 2000 do append(&app.search_lines, first_abs(t) + i64(i))
 		}
 	}
 	app.search_cur = {view_abs_at(t, 0, t.rows - 1) + 1, 0}
@@ -1217,6 +1273,18 @@ search_changed :: proc() {
 }
 
 search_key :: proc(e: sdl.KeyboardEvent) {
+	if app.copy.on && (e.key == sdl.K_ESCAPE || e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {
+		// Back to copy mode, at the match unless it was given up.
+		t := app.copy.term
+		app.search_on = false
+		sync.mutex_lock(&t.mu)
+		if e.key != sdl.K_ESCAPE && app.search_count > 0 do app.copy.at = app.search_cur
+		copy_sync()
+		sync.mutex_unlock(&t.mu)
+		ime_pause(true)
+		app.redraw = true
+		return
+	}
 	switch e.key {
 	case sdl.K_ESCAPE:
 		app.search_on = false
@@ -1251,6 +1319,15 @@ on_key :: proc(e: sdl.KeyboardEvent) {
 	if app.palette_on {
 		palette_key(e)
 		suppress_text_of(e, e.mod & sdl.KMOD_CTRL != {})
+		return
+	}
+	if app.hints.on || app.copy.on {
+		if is_modifier_key(e.key) do return
+		k := sdl.GetKeyFromScancode(e.scancode, e.mod & sdl.KMOD_SHIFT if app.copy.on else {}, false)
+		r := rune(k) if k >= 32 && k < 0x40000000 && k != 127 else 0
+		if app.hints.on do hints_key(r, e.mod & sdl.KMOD_SHIFT != {}, e.key)
+		else do copy_key(r, e.key, e.mod & sdl.KMOD_CTRL != {})
+		suppress_text_of(e, true)
 		return
 	}
 	if b, ok := find_bind(e.key, e.mod); ok {
@@ -1312,7 +1389,7 @@ on_key :: proc(e: sdl.KeyboardEvent) {
 }
 
 on_key_up :: proc(e: sdl.KeyboardEvent) {
-	if app.search_on || app.palette_on || len(app.tabs) == 0 do return
+	if app.search_on || app.palette_on || app.hints.on || app.copy.on || len(app.tabs) == 0 do return
 	t := focused()
 	sync.mutex_lock(&t.mu)
 	flags := kb_flags(t)
@@ -1443,10 +1520,10 @@ expand_selection :: proc(t: ^Term) {
 	}
 }
 
-selection_text :: proc() -> string {
-	s := &app.sel
-	if !s.active || s.term == nil do return ""
-	t := s.term
+selection_text :: proc() -> string {return lines_text(app.sel.term, app.sel)}
+
+lines_text :: proc(t: ^Term, s: Selection) -> string {
+	if !s.active || t == nil do return ""
 	sync.mutex_lock(&t.mu)
 	defer sync.mutex_unlock(&t.mu)
 	a, b := s.a, s.b
@@ -1458,6 +1535,7 @@ selection_text :: proc() -> string {
 		l := line.cells
 		x0 := int(a[1]) if ln == a[0] else 0
 		x1 := int(b[1]) if ln == b[0] else len(l) - 1
+		if s.block do x0, x1 = int(min(a[1], b[1])), int(max(a[1], b[1]))
 		part := strings.builder_make(context.temp_allocator)
 		for x in x0 ..= min(x1, len(l) - 1) {
 			if l[x].wide == 2 do continue
@@ -1466,7 +1544,7 @@ selection_text :: proc() -> string {
 		}
 		txt := strings.to_string(part)
 		// Soft-wrapped lines join without a newline (and keep their trailing spaces).
-		if line.wrapped && ln != b[0] do strings.write_string(&sb, txt)
+		if line.wrapped && ln != b[0] && !s.block do strings.write_string(&sb, txt)
 		else {
 			strings.write_string(&sb, strings.trim_right(txt, " "))
 			if ln != b[0] do strings.write_byte(&sb, '\n')
@@ -1494,22 +1572,6 @@ url_allowed :: proc(u: string) -> bool {
 	return false
 }
 
-url_at :: proc(t: ^Term, x, y: int) -> string {
-	l := view_line(t, y)
-	if l == nil do return ""
-	if id := cell_link(l[x]); id != 0 && int(id) < len(t.links) do return strings.clone(t.links[id], context.temp_allocator)
-	stop :: proc(r: rune) -> bool {return r <= ' ' || strings.contains_rune("\"'<>`|", r)}
-	if stop(l[x].ch) do return ""
-	x0, x1 := x, x
-	for x0 > 0 && !stop(l[x0 - 1].ch) do x0 -= 1
-	for x1 + 1 < len(l) && !stop(l[x1 + 1].ch) do x1 += 1
-	sb := strings.builder_make(context.temp_allocator)
-	for i in x0 ..= x1 do if l[i].wide != 2 {buf: [4]u8; strings.write_string(&sb, cell_text(t, l[i].ch, &buf))}
-	s := strings.trim_right(strings.to_string(sb), ".,;:)]}")
-	if i := strings.index(s, "://"); i > 0 do return s[max(0, strings.last_index_any(s[:i], "([{") + 1):]
-	return ""
-}
-
 on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	px, py := int(e.x * app.density), int(e.y * app.density)
 	if e.down && agent_sidebar_visible() && agent_sidebar_click(px, py) do return
@@ -1527,7 +1589,16 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 		} else if app.drag != nil {app.drag = nil; app.redraw = true; return}
 	}
 	n := pane_at(px, py)
+	if e.button == 1 && !e.down && app.sb_drag != nil {
+		app.sb_drag.scroll_time = app.now
+		app.sb_drag = nil
+		app.redraw = true
+		return
+	}
 	if n == nil do return
+	if e.down && app.hints.on do hints_close()
+	if e.down && app.copy.on do copy_close()
+	if e.button == 1 && e.down && extras_click(n, px, py) do return
 	tab := current_tab()
 	if e.down && tab.focus != n {tab.focus = n; app.redraw = true; update_ime_rect()}
 	t := n.term
@@ -1539,20 +1610,13 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 		return
 	}
 	if e.button == 2 && e.down {
-		if p := sdl.GetPrimarySelectionText(); p != nil {paste(string(cstring(p))); sdl.free(p)}
+		paste_clipboard(true)
 		return
 	}
 	if e.button != 1 do return
 	if e.down {
 		if mod & (sdl.KMOD_CTRL | sdl.KMOD_GUI) != {} {
-			sync.mutex_lock(&t.mu)
-			u := url_at(t, x, y)
-			sync.mutex_unlock(&t.mu)
-			if u != "" {
-				if url_allowed(u) do _ = sdl.OpenURL(strings.clone_to_cstring(u, context.temp_allocator))
-				else do show_toast(fmt.tprintf("このリンクは開きません: %s", u))
-				return
-			}
+			if h, ok := hint_at(t, x, y); ok {hint_run(t, h, .Open); return}
 		}
 		sync.mutex_lock(&t.mu)
 		abs := view_abs(t, y)
@@ -1561,6 +1625,7 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 			a      = {abs, i64(x)},
 			b      = {abs, i64(x)},
 			term   = t,
+			block  = mod & sdl.KMOD_ALT != {}, // Alt+drag: a rectangle
 		}
 		app.sel_mode = min(int(e.clicks), 3)
 		expand_selection(t)
@@ -1573,7 +1638,7 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 		// like a text editor. Only with shell integration (OSC 133) and outside full-screen apps.
 		if !app.sel.active && e.clicks == 1 && cfg.click_to_move && app.sel.term == t do click_to_move(t, x, y)
 		if app.sel.active && cfg.copy_on_select {
-			if s := selection_text(); s != "" do _ = sdl.SetPrimarySelectionText(strings.clone_to_cstring(s, context.temp_allocator))
+			set_primary(selection_text())
 		}
 	}
 }
@@ -1598,9 +1663,9 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 	if e.state == {} && sdl.GetModState() & (sdl.KMOD_CTRL | sdl.KMOD_GUI) != {} {
 		if n := pane_at(px, py); n != nil {
 			x, y := cell_at(n, px, py)
-			sync.mutex_lock(&n.term.mu)
-			hover = url_at(n.term, x, y)
-			sync.mutex_unlock(&n.term.mu)
+			if h, ok := hint_at(n.term, x, y); ok {
+				hover = h.text if h.kind == .Url else fmt.tprintf("%s:%d", h.file, h.line) if h.line > 0 else h.file
+			}
 		}
 	}
 	if hover != app.hover_url {
@@ -1608,6 +1673,7 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 		app.hover_url = strings.clone(hover)
 		app.redraw = true
 	}
+	if app.sb_drag != nil {scrollbar_drag_to(app.sb_drag, py); return}
 	if app.drag != nil {
 		n := app.drag
 		if n.vertical do n.ratio = clamp(f32(px - n.rect.x) / f32(max(n.rect.w, 1)), 0.1, 0.9)
@@ -1656,9 +1722,9 @@ click_to_move :: proc(t: ^Term, x, y: int) {
 	at_prompt :=
 		!t.use_alt &&
 		!t.cmd_running &&
-		len(t.prompts) > 0 &&
+		len(t.marks) > 0 &&
 		t.view_off == 0 &&
-		view_abs(t, y) >= t.prompts[len(t.prompts) - 1] &&
+		view_abs(t, y) >= t.marks[len(t.marks) - 1].prompt &&
 		t.mouse_mode == 0
 	delta := (y - t.cy) * t.cols + (x - t.cx)
 	app_cursor := t.app_cursor
@@ -1709,14 +1775,20 @@ process_wake :: proc() {
 		if app.quick_hidden do quick_show()
 		else do quick_hide()
 	}
+	requests_tick()
+	background_take()
 	if sync.atomic_exchange(&config_dirty, false) && config_file_mtime() != config_mtime do apply_config()
 	dead := make([dynamic]^Node, context.temp_allocator)
 	Ctx :: struct {
 		dead:    ^[dynamic]^Node,
 		visible: bool,
+		tab:     ^Tab,
 	}
 	for tab, ti in app.tabs {
-		ctx := Ctx{&dead, ti == app.cur}
+		ctx := Ctx{&dead, ti == app.cur, tab}
+		progress := tab.progress
+		tab.progress = {}
+		defer if tab.progress != progress do app.redraw = true
 		for_leaves(
 			tab.root,
 			proc(n: ^Node, data: rawptr) {
@@ -1725,6 +1797,7 @@ process_wake :: proc() {
 				sync.mutex_lock(&t.mu)
 				defer sync.mutex_unlock(&t.mu)
 				if t.exited do append(ctx.dead, n)
+				if progress_rank(t.progress) > progress_rank(ctx.tab.progress) do ctx.tab.progress = t.progress
 				held := t.sync_output && time.duration_seconds(time.tick_since(t.sync_since)) < 1
 				if t.dirty && ctx.visible && !held do app.redraw = true
 				if t.title_changed {
@@ -1756,6 +1829,7 @@ process_wake :: proc() {
 				for msg in t.notify {
 					title, body := "kuraokami", msg
 					if i := strings.index_byte(msg, ';'); i >= 0 do title, body = msg[:i], msg[i + 1:]
+					if !ctx.visible || n != current_tab().focus || sdl.GetKeyboardFocus() != app.window do notice_add(n, body)
 					// Rate-limited: a program spamming OSC 9 must not flood the desktop.
 					if app.now - app.last_notify >= 1 {
 						notify(title, body)
@@ -1788,6 +1862,7 @@ main :: proc() {
 	if len(args) > 1 && args[1] == "agent-state" do os.exit(agent_state_cli(args[2:]))
 	if len(args) > 1 && args[1] == "claude-status" do os.exit(claude_status_cli(args[2:]))
 	if len(args) > 1 && args[1] == "agy-status" do os.exit(agy_status_cli(args[2:]))
+	fresh := false // asked for a window of its own
 	for i := 1; i < len(args); i += 1 {
 		switch args[i] {
 		case "-v", "--version":
@@ -1795,6 +1870,7 @@ main :: proc() {
 			return
 		case "-h", "--help":
 			fmt.println("usage: kuraokami [--working-directory DIR] [--quick] [--shell] [-e command args...]")
+			fmt.println("  --new-window   open a new window even when one is running in the background (keep-running)")
 			fmt.println("  --shell   no window: start the shell with kuraokami's integration (for other terminals, e.g. Zed)")
 			fmt.println("       kuraokami ctl <command>          control panes and agents from inside kuraokami (kuraokami ctl help)")
 			fmt.println("       kuraokami agent-state <state>    report an AI agent's state: working|blocked|idle|done|clear")
@@ -1807,16 +1883,22 @@ main :: proc() {
 		case "-d", "--working-directory":
 			if i + 1 < len(args) {
 				app.cli_cwd = args[i + 1]
+				fresh = true
 				i += 1
 			}
+		case "--new-window":
+			fresh = true
 		case "--quick":
+			fresh = true
 			if quick_send_toggle() do return // an instance is running: it shows/hides itself
 			app.quick = true
 		case "-e":
 			app.exec_argv = args[i + 1:]
+			fresh = true
 			i = len(args)
 		}
 	}
+	if !fresh && !shell_mode && attach_running() do return // a closed window came back
 	platform_init()
 	errs := config_load()
 	install_shell_integration()
@@ -1832,6 +1914,7 @@ main :: proc() {
 		fmt.eprintln("kuraokami: SDL_Init failed:", sdl.GetError())
 		os.exit(1)
 	}
+	if cfg.theme_auto && sdl.GetSystemTheme() == .LIGHT do errs = config_load() // only known once SDL runs
 	_ = sdl.GL_SetAttribute(.CONTEXT_MAJOR_VERSION, 3)
 	_ = sdl.GL_SetAttribute(.CONTEXT_MINOR_VERSION, 3)
 	_ = sdl.GL_SetAttribute(.CONTEXT_PROFILE_MASK, i32(transmute(u32)sdl.GL_CONTEXT_PROFILE_CORE))
@@ -1906,6 +1989,8 @@ main :: proc() {
 	if len(app.tabs) == 0 {fmt.eprintln("kuraokami: failed to spawn shell"); os.exit(1)}
 	_ = sdl.StartTextInput(app.window)
 	config_watch_start()
+	background_load()
+	if cfg.background_blur do _ = window_blur(app.window, true)
 	if app.quick {
 		// A window with a size hint floats on River/ame-shell instead of being tiled.
 		_ = sdl.SetWindowSize(app.window, 1100, 420)
@@ -1919,7 +2004,8 @@ main :: proc() {
 		// Block until something happens. While animating, vsync paces frames; idle = zero wakeups.
 		timeout := i32(-1)
 		app.now = now_s()
-		animating := anim_tick(0)
+		panes_tick()
+		animating := anim_tick(0) && !app.quick_hidden
 		if animating do timeout = 4
 		else {
 			_, bms := blink_alpha()
@@ -1937,6 +2023,7 @@ main :: proc() {
 		if sms := season_tick(); sms >= 0 do timeout = sms if timeout < 0 else min(timeout, sms)
 		// Running agents: re-check once a second (working -> idle needs time to pass). No agents, no wakeups.
 		if ams := agent_tick(); ams >= 0 do timeout = ams if timeout < 0 else min(timeout, ams)
+		for ms in ([?]i32{scrollbar_tick(), progress_tick()}) do if ms >= 0 do timeout = ms if timeout < 0 else min(timeout, ms)
 		got := sdl.WaitEvent(&ev) if timeout < 0 else sdl.WaitEventTimeout(&ev, timeout)
 		app.now = now_s()
 		if got {
@@ -1949,7 +2036,7 @@ main :: proc() {
 		// Also draw once more on the frame an animation settles, so its final state is shown.
 		still := anim_tick(app.now - app.last_frame)
 		if still || animating || timeout >= 0 do app.redraw = true
-		if app.redraw do render()
+		if app.redraw && !app.quick_hidden do render()
 		free_all(context.temp_allocator)
 	}
 	for tab in app.tabs do for_leaves(tab.root, proc(n: ^Node, _: rawptr) {pty_close(n.term)}, nil)
@@ -1963,6 +2050,9 @@ handle_event :: proc(ev: ^sdl.Event) {
 	#partial switch ev.type {
 	case .QUIT:
 		if app.quick {quick_hide(); return} 	// the quick terminal stays alive in the background
+		asked := app.close_requested // SIGTERM and logging out end the program for real
+		app.close_requested = false
+		if asked && (cfg.keep_running == .Always || (cfg.keep_running == .Busy && window_busy())) && window_detach() do return
 		session_save()
 		app.running = false
 	case .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_RESIZED:
@@ -1970,6 +2060,10 @@ handle_event :: proc(ev: ^sdl.Event) {
 	case .WINDOW_DISPLAY_SCALE_CHANGED:
 		app.density = max(sdl.GetWindowPixelDensity(app.window), 1)
 		set_font_size(app.font_pt)
+	case .WINDOW_CLOSE_REQUESTED:
+		app.close_requested = true
+	case .SYSTEM_THEME_CHANGED:
+		if cfg.theme_auto do apply_config()
 	case .WINDOW_EXPOSED:
 		app.redraw = true
 	case .WINDOW_FOCUS_GAINED, .WINDOW_FOCUS_LOST:
@@ -2011,8 +2105,7 @@ handle_event :: proc(ev: ^sdl.Event) {
 		p := strings.clone(string(ev.drop.data), context.temp_allocator)
 		pb := transmute([]u8)p
 		for &c in pb do if c < 0x20 || c == 0x7f do c = '?'
-		q, _ := strings.replace_all(p, "'", "'\\''", context.temp_allocator)
-		paste(fmt.tprintf("'%s' ", q))
+		paste(fmt.tprintf("%s ", shell_quote(p)))
 	}
 }
 

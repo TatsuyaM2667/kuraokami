@@ -102,6 +102,14 @@ palette = 1=#ff6c6b
 
 テーマの**後に**書いた色の設定は、テーマを上書きします（「テーマ + ちょっとだけ変更」ができます）。
 
+### 明るいテーマと暗いテーマを自動で切り替える
+
+```ini
+theme = light:catppuccin-latte,dark:tokyonight
+```
+
+OS の設定が変わると、その場で切り替わります。明暗の変化を知りたいプログラム（mode 2031 を使うエディタなど）にも伝えます。
+
 ### 個別の色
 
 | キー | 意味 |
@@ -143,6 +151,19 @@ background-opacity-cells = true   # 色付きの背景を持つセルも透か�
 
 > [!NOTE]
 > 透明度はウィンドウマネージャ（またはコンポジタ）が対応している場合だけ効きます。X11 で合成器（picom など）が動いていない場合や、一部の WM では不透明になります。
+
+### 背景の画像とぼかし
+
+```ini
+background-image = ~/Pictures/night.jpg
+background-image-opacity = 0.35   # 画像の濃さ
+background-image-fit = cover      # cover / contain / stretch
+background-blur = true            # 透けた向こう側をぼかす
+```
+
+画像は背景色と文字の間に描きます。文字が読みにくければ `background-image-opacity` を下げてください。画像の読み込みは別のスレッドで行うので、起動は遅くなりません。
+
+ぼかしが効くのは、Linux の Wayland で、コンポジタが `ext-background-effect-v1` か KWin のぼかしに対応している場合だけです。`background-opacity` が 1 だと、透けないので違いは見えません。
 
 ## カーソル
 

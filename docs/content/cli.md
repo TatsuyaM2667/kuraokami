@@ -7,7 +7,7 @@
 ## 書式
 
 ```text
-kuraokami [--working-directory DIR] [--quick] [--shell] [-e コマンド 引数...]
+kuraokami [--working-directory DIR] [--quick] [--new-window] [--shell] [-e コマンド 引数...]
 kuraokami ctl <コマンド> [引数...]
 kuraokami agent-state <状態> [詳細]
 kuraokami claude-status [--install]
@@ -22,6 +22,7 @@ kuraokami --version | --help
 | `-d DIR` / `--working-directory DIR` | 最初のタブを DIR で開く。設定の `working-directory` より優先。DIR が無ければ無視 |
 | `-e コマンド 引数...` | シェルの代わりにコマンドを実行する。**以降の引数はすべてコマンドに渡る**ので、最後に書く。fastfetch は表示されない |
 | `--quick` | クイックターミナル（ドロップダウン式）。すでに動いていれば、それを表示 / 非表示にして終了 |
+| `--new-window` | 裏で動いている kuraokami（[`keep-running`](#/everyday)）があっても、それを戻さずに新しいウィンドウを開く |
 | `--shell` | ウィンドウを開かず、kuraokami のシェル統合付きでシェルを起動（他のターミナルの中で使う。[エディタ連携](#/editors)） |
 | `-v` / `--version` | バージョンを表示 |
 | `-h` / `--help` | 使い方と設定ファイルの場所を表示 |
@@ -71,6 +72,8 @@ kuraokami のペインの中から、タブやペイン、AI エージェント�
 | `split <id> right\|down [コマンド...]` | 新しいペインの id |
 | `tile` | `ok`（全エージェントを 1 つのタブに並べる） |
 | `zoom <id>` | `ok`（最大化 / 戻す） |
+| `output <id>` | 直前のコマンドの出力だけ（シェル統合が必要） |
+| `worktree <ブランチ> [エージェント]` | 新しいペインの id。git worktree を作り、その中でエージェントを始める |
 | `wait <id> <状態> [秒]` | 状態名（既定 600 秒、最大 86400 秒） |
 | `help` | 使い方 |
 

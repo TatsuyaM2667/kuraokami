@@ -83,6 +83,9 @@ pty_spawn :: proc(t: ^Term, cwd: string, argv: []string, env: [][2]string = nil)
 	return true
 }
 
+// shortcut: always "ready", so the scrollback is not packed on Windows; needs overlapped pipe reads.
+pty_wait :: proc(t: ^Term, ms: i32) -> bool {return true}
+
 pty_read :: proc(t: ^Term, buf: []u8) -> int {
 	n: win.DWORD
 	if !win.ReadFile(t.pty.out_r, raw_data(buf), win.DWORD(len(buf)), &n, nil) do return -1
@@ -164,5 +167,9 @@ ctl_serve :: proc(path: string) -> bool {return false}
 ctl_write :: proc(fd: i32, s: string) {}
 ctl_close :: proc(fd: i32) {}
 ctl_cleanup :: proc(path: string) {}
+NOTES_INTERACTIVE :: false
+note_close :: proc(os_id: int) {}
+run_lines :: proc(args: []string, data: rawptr, on_line: proc(data: rawptr, line: string)) {}
+attach_running :: proc() -> bool {return false}
 ctl_client :: proc(args: []string) -> int {fmt.eprintln("kuraokami ctl is not supported on Windows yet"); return 2}
 agent_state_cli :: proc(args: []string) -> int {fmt.eprintln("kuraokami agent-state is not supported on Windows yet"); return 2}

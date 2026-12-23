@@ -15,6 +15,11 @@
 | `Ctrl+Shift+V` | `paste` | 貼り付け |
 | `Shift+Insert` | `paste_selection` | PRIMARY 選択（マウスで選んだもの）を貼り付け |
 | `Ctrl+Shift+A` | `select_all` | スクロールバックを含めてすべて選択 |
+| `Ctrl+Shift+Space` | `hints` | 画面のリンク・ファイル・ハッシュに文字を振り、押したものをコピー |
+| `Ctrl+Shift+L` | `hints_open` | 同じく、押したものを開く（ファイルはエディタで、その行を開く） |
+| `Ctrl+Shift+X` | `copy_mode` | キーボードだけで移動・選択・コピー |
+| `Ctrl+Shift+S` | `select_output` | 見えているコマンドの出力を選択。もう一度押すと 1 つ前 |
+| `Ctrl+Shift+Alt+C` | `copy_output` | 直前のコマンドの出力をコピー |
 
 ### タブとペイン
 
@@ -57,6 +62,10 @@
 | `Ctrl+Shift+J` | `agents_tile` | 全タブの AI エージェントを 1 つのタブに並べる |
 | `Ctrl+Shift+Z` | `toggle_zoom` | フォーカス中のペインを最大化 / 戻す（tmux の zoom） |
 | — | `collapse_agents` | サイドバーをアイコンだけに折りたたむ / 広げる |
+| `Ctrl+Shift+N` | `next_unread` | 入力待ちのエージェント、次に未読の通知があるペインへ |
+| — | `notifications` | 通知の一覧（パレットに出る） |
+| — | `agent_worktree` | 新しい git worktree で AI エージェントを始める |
+| — | `detach_window` | ウィンドウを閉じて、中のプログラムは動かし続ける |
 | `Ctrl+Shift+,` | `open_config` | 設定ファイルを開く |
 | `Ctrl+Shift+R` | `reload_config` | 設定を読み直す |
 | `F11` | `toggle_fullscreen` | フルスクリーン |
@@ -68,12 +77,15 @@ macOS では、これに加えて `Cmd+C` `Cmd+V` `Cmd+T` `Cmd+W` `Cmd+D`（右�
 | 操作 | 動作 |
 |---|---|
 | ドラッグ | 選択（`copy-on-select` なら PRIMARY にもコピー） |
+| `Alt` + ドラッグ | 四角い範囲を選択 |
 | ダブルクリック / トリプルクリック | 単語 / 行を選択 |
 | 中クリック | PRIMARY 選択を貼り付け |
-| `Ctrl` + クリック | リンク（OSC 8・URL）を開く。`http(s)` `mailto` `file` など安全なスキームだけ |
+| `Ctrl` + クリック | リンク（OSC 8・URL）を開く。`src/main.odin:12:5` のようなファイル名はエディタで開く。リンクは`http(s)` `mailto` `file` など安全なスキームだけ |
 | `Ctrl` + ホバー | リンクの**本当の行き先**を画面下に表示（OSC 8 は見た目の文字と行き先を別にできるため） |
 | ホイール | スクロール（全画面アプリでは矢印キーとして送る） |
 | `Shift` + ドラッグ | マウスを使うアプリ（vim など）の中でも選択する |
+| 右端のスクロールバー | クリック・ドラッグで移動 |
+| 余白の印（コマンドの成否） | クリックでそのコマンドの出力を選択 |
 | プロンプト上をクリック | カーソルをそこへ移動（`cursor-click-to-move`） |
 
 ## 割り当てを変える
@@ -115,6 +127,7 @@ keybind = ctrl+1=goto_tab:1           # 引数付き
 | アクション | 説明 |
 |---|---|
 | `copy` `paste` `paste_selection` `select_all` | クリップボード |
+| `hints` `hints_open` `copy_mode` `select_output` `copy_output` | キーボードで選ぶ・コピーする |
 | `new_tab` `close_pane` `split_right` `split_down` | タブ・ペイン |
 | `focus_left` `focus_right` `focus_up` `focus_down` | ペインの移動 |
 | `resize_left` `resize_right` `resize_up` `resize_down` `equalize_splits` | 分割の大きさ |
@@ -126,7 +139,8 @@ keybind = ctrl+1=goto_tab:1           # 引数付き
 | `open_config` `reload_config` | 設定 |
 | `search` `clear_scrollback` | スクロールバック |
 | `toggle_fullscreen` `command_palette` `toggle_agents` `collapse_agents` | 表示 |
-| `agents_tile` `toggle_zoom` | エージェントを並べる・最大化 |
+| `agents_tile` `toggle_zoom` `next_unread` `notifications` `agent_worktree` | エージェントを並べる・最大化・通知・worktree |
+| `detach_window` | ウィンドウを閉じて動かし続ける |
 | `unbind` | 既定の割り当てを外す |
 
 コマンドパレット（`Ctrl+Shift+P`）では、英語のアクション名でも検索できます（`split` で分割系が出る）。

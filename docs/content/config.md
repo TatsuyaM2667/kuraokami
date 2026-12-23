@@ -41,7 +41,7 @@ keybind = ctrl+shift+t=new_tab
 
 | キー | 既定値 | 説明 |
 |---|---|---|
-| `theme` | — | 組み込み: `kuraokami` `tokyonight` `catppuccin-mocha` `dracula` `gruvbox-dark` `nord` `solarized-dark`。または `~/.config/kuraokami/themes/<名前>` |
+| `theme` | — | 組み込み: `kuraokami` `tokyonight` `catppuccin-mocha` `dracula` `gruvbox-dark` `nord` `solarized-dark` `catppuccin-latte` `solarized-light`。`light:名前,dark:名前` で、OS の明暗に合わせて自動で切り替え。または `~/.config/kuraokami/themes/<名前>` |
 | `foreground` | `#cdd6f4` | 文字色 |
 | `background` | `#060913` | 背景色 |
 | `cursor-color` | `#cdd6f4` | カーソル |
@@ -50,6 +50,13 @@ keybind = ctrl+shift+t=new_tab
 | `palette` | Catppuccin 系 | `N=#rrggbb`（N は 0〜15）。複数行で書く |
 | `background-opacity` | `0.7` | 背景の不透明度。0〜1 |
 | `background-opacity-cells` | `true` | 色付きのセル背景も透かす |
+| `background-image` | — | 背景に敷く画像のパス（PNG、JPEG など） |
+| `background-image-opacity` | `0.35` | 背景画像の濃さ。0〜1 |
+| `background-image-fit` | `cover` | `cover`（全体を覆う）/ `contain`（全体を収める）/ `stretch`（引き伸ばす） |
+| `background-blur` | `false` | 透けている背景をぼかす。Linux の Wayland で、コンポジタが対応している場合だけ（下の注記） |
+
+> [!NOTE]
+> ぼかしはコンポジタの仕事です。`ext-background-effect-v1` か KWin の `org_kde_kwin_blur` に対応したコンポジタで働き、対応していなければ何も起きません。対応は `wayland-info | grep -i -e background_effect -e kwin_blur` で確かめられます。
 
 ## ウィンドウとカーソル
 
@@ -62,6 +69,11 @@ keybind = ctrl+shift+t=new_tab
 | `cursor-style` | `bar` | `block` / `underline` / `bar` |
 | `cursor-blink` | `true` | 点滅（30 秒操作がなければ止まる） |
 | `cursor-click-to-move` | `true` | プロンプト上をクリックでカーソル移動 |
+| `scrollbar` | `true` | 動かしている間だけ出るスクロールバー |
+| `command-marks` | `true` | 左の余白に、コマンドの成功・失敗の印を出す |
+| `sticky-command` | `true` | 遡っている間、見えている出力のコマンドを上に固定 |
+| `keep-running` | `false` | ウィンドウを閉じたとき: `false`（終わる）/ `busy`（何か実行中なら裏で続ける）/ `true`（常に続ける） |
+| `editor` | — | ファイル名を開くエディタ。`{file}` `{line}` `{col}` が使える。未指定なら `$VISUAL`、`$EDITOR`、見つかったものの順 |
 | `renderer` | `auto` | `auto`（OpenGL 3.3、失敗したら ES 3.0）/ `gles`（最初から ES 3.0）。**再起動が必要** |
 
 ## アニメーション
@@ -115,6 +127,7 @@ keybind = ctrl+shift+t=new_tab
 | `agent-commands` | `claude, opencode, agy, antigravity, codex, gemini, aider, cursor-agent, goose, amp, crush, qwen, kimi` | エージェントとみなすコマンド名 |
 | `agent-sidebar` | `auto` | `auto`（エージェントがいるときだけ）/ `always` / `collapsed`（アイコンだけに折りたたんだ状態で始める）/ `never` |
 | `agent-notify` | `true` | 見ていないエージェントが入力待ち・応答完了になったら通知 |
+| `agent-worktree-command` | — | worktree で始めるエージェントのコマンド。未指定なら `agent-commands` のうち最初に見つかったもの |
 | `agent-splash` | `true` | Claude Code・Codex・opencode・Antigravity 起動時のアニメーション |
 | `agent-splash-name` | （空 = `$USER`） | 起動アニメーションのあいさつに出す名前 |
 | `agent-splash-font` | `Noto Serif, DejaVu Serif, serif` | 起動アニメーションの大きな文字のフォント |

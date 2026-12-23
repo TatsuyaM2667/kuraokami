@@ -167,6 +167,7 @@ Agent_Row :: struct {
 	folder:  string,
 	detail:  string,
 	elapsed: f64,
+	progress: Progress,
 }
 
 agent_color :: proc(s: Agent_State) -> u32 {
@@ -193,6 +194,7 @@ collect_agents :: proc() -> []Agent_Row {
 			r := Agent_Row{tab = ctx.tab, node = n, state = agent_state(t), name = strings.clone(t.agent.name, context.temp_allocator)}
 			r.detail = strings.clone(t.agent.detail, context.temp_allocator)
 			r.folder = filepath.base(strings.clone(t.cwd, context.temp_allocator)) if t.cwd != "" else ""
+			r.progress = t.progress
 			r.elapsed = time.duration_seconds(time.tick_since(t.agent.started))
 			append(ctx.rows, r)
 		}, &ctx)
@@ -239,6 +241,9 @@ agent_tick :: proc() -> i32 {
 		if r.state == .Blocked do r.node.splash = 0 // never cover a question
 		if r.state == .Working do t.agent.work_since = app.now
 		seen := focused_win && r.tab == app.cur
+		watched := seen && current_tab().focus == r.node
+		if r.state == .Blocked && !watched do notice_add(r.node, fmt.tprintf("%s が入力を待っています（%s）", r.name, r.folder))
+		if prev == .Working && r.state == .Idle && !watched && app.now - t.agent.work_since >= 8 do notice_add(r.node, fmt.tprintf("%s の応答が終わりました（%s）", r.name, r.folder))
 		// Same limit as other notifications: a program flipping OSC 7700 states must not spam the desktop.
 		if seen || !cfg.agent_notify || app.now - app.last_notify < 1 do continue
 		loc := r.detail if r.detail != "" else r.folder
@@ -257,6 +262,8 @@ agent_tick :: proc() -> i32 {
 		if agent_sidebar_visible() != was do layout()
 		app.redraw = true
 	}
+	if focused_win && len(app.tabs) > 0 do current_tab().focus.unread = 0 // looking at it
+	pane_info_tick()
 	agent_panel_tick()
 	ctl_check_waits(rows)
 	if cp.loading do return 1
@@ -294,17 +301,31 @@ draw_agent_sidebar :: proc(w, h: int) {
 	on_btn := mx < sw && my >= top && my < top + hh && (folded || mx >= bx - cw)
 	if on_btn do rounded_rect(&ren.ov, bx - cw * 0.6, top + 6, bx + bw + cw * 0.6, top + hh - 4, 6, alpha(cfg.fg, 0.12))
 	draw_ui_text(&ren.ov, bx, top + 10, btn, alpha(cfg.fg, 0.9 if on_btn else 0.55))
-	if !folded do draw_ui_text(&ren.ov, cw, top + 10, fmt.tprintf("エージェント  %d", len(rows)), alpha(cfg.fg, 0.6))
+	if !folded {
+		tx := draw_ui_text(&ren.ov, cw, top + 10, fmt.tprintf("エージェント  %d", len(rows)), alpha(cfg.fg, 0.6))
+		if u := unread_count(); u > 0 do draw_ui_text(&ren.ov, cw * 2 + tx, top + 10, fmt.tprintf("未読 %d", u), alpha(cfg.palette[3], 0.95))
+	}
 	y := top + hh
 	clear(&app.agent_hits)
 	if len(rows) == 0 {
-		if !folded do draw_ui_text(&ren.ov, cw, y, "実行中のエージェントはありません", alpha(cfg.fg, 0.4))
+		if !folded {
+			draw_ui_text(&ren.ov, cw, y, "実行中のエージェントはありません", alpha(cfg.fg, 0.4))
+			draw_ports(sw, y + uh * 2, f32(h))
+		}
 		return
 	}
 	tip: Maybe(Agent_Row)
 	tip_y: f32
 	row_h := uh * 2 + 14 if !folded else uh * 1.6 + 10
+	base_h := row_h
 	for r in rows {
+		extra := "" // git branch and listening ports: one more line, only when there is something to say
+		if !folded {
+			extra = ports_label(r.node.ports)
+			if r.node.branch != "" do extra = fmt.tprintf("%s%s%s", r.node.branch, "  " if extra != "" else "", extra)
+			if r.node.place.kind != .Here do extra = fmt.tprintf("%s%s%s", place_text(&r.node.place), "  " if extra != "" else "", extra)
+		}
+		row_h := base_h + (uh + 2 if extra != "" else 0) + (6 if r.progress.state != .None && !folded else 0)
 		if y + row_h > f32(h) do break
 		current := r.tab == app.cur && current_tab().focus == r.node
 		hover := mx < sw && my >= y && my < y + row_h
@@ -330,10 +351,14 @@ draw_agent_sidebar :: proc(w, h: int) {
 			draw_ui_text(&ren.ov, sw - lw - cw, y + 7, label, alpha(dot, 0.95))
 			draw_ui_text(&ren.ov, cw * 2, y + 7, ui_truncate(r.name, sw - cw * 3 - lw - cw), alpha(cfg.fg, 0.95))
 			draw_ui_text(&ren.ov, cw * 2, y + 9 + uh, ui_truncate(agent_row_sub(r), sw - cw * 3), alpha(cfg.fg, 0.5))
+			if extra != "" do draw_ui_text(&ren.ov, cw * 2, y + 11 + uh * 2, ui_truncate(extra, sw - cw * 3), alpha(cfg.palette[6], 0.85))
+			if r.node.unread != 0 do rounded_rect(&ren.ov, 6, y + 6, 9, y + row_h - 10, 1.5, alpha(cfg.palette[3], 0.95))
+			draw_progress(&ren.ov, cw * 2, y + row_h - 8, sw - cw, y + row_h - 5, r.progress)
 		}
 		append(&app.agent_hits, Agent_Hit{y, y + row_h, r.tab, r.node})
 		y += row_h
 	}
+	if !folded do draw_ports(sw, y + 8, f32(h))
 	// Collapsed: hovering an icon shows what it is, like a tooltip next to the rail.
 	if r, ok := tip.?; ok {
 		text := fmt.tprintf("%s · %s · %s", r.name, AGENT_STATE_LABELS[r.state], agent_row_sub(r))
@@ -341,6 +366,33 @@ draw_agent_sidebar :: proc(w, h: int) {
 		x0, y0 := sw + 6, tip_y - uh / 2 - 6
 		rounded_rect(&ren.ov, x0, y0, x0 + tw + cw * 1.6, y0 + uh + 12, 6, alpha(mix(cfg.bg, cfg.fg, 0.12), 0.97))
 		draw_ui_text(&ren.ov, x0 + cw * 0.8, y0 + 6, text, alpha(cfg.fg, 0.95))
+	}
+}
+
+// Other panes that listen on a port (a dev server in the next tab). Click: go there.
+draw_ports :: proc(sw, y0, h: f32) {
+	y, uh, cw := y0, f32(fonts.ui_h), f32(fonts.cell_w)
+	first := true
+	for tab, ti in app.tabs {
+		leaves := make([dynamic]^Node, context.temp_allocator)
+		collect_leaves(tab.root, &leaves)
+		for n in leaves {
+			if (n.ports[0] == 0 && n.place.kind == .Here) || n.term.agent.shown != .None || y + uh * 2 + 8 > h do continue
+			if first {
+				draw_ui_text(&ren.ov, cw, y, "ポートと接続先", fade(cfg.fg, 0.6))
+				y += uh + 8
+				first = false
+			}
+			if app.mouse_px.x < sw && app.mouse_px.y >= y && app.mouse_px.y < y + uh + 8 do rounded_rect(&ren.ov, 6, y, sw - 8, y + uh + 6, 6, fade(cfg.fg, 0.07))
+			p := ports_label(n.ports)
+			pw := ui_text_width(p)
+			if n.place.kind != .Here && p == "" do pw = min(ui_text_width(place_text(&n.place)) + cw, sw * 0.45)
+			if n.place.kind != .Here && p == "" do draw_place(&ren.ov, sw - pw - cw, y + 3, &n.place, pw)
+			else do draw_ui_text(&ren.ov, sw - pw - cw, y + 3, p, fade(cfg.palette[6], 0.95))
+			draw_ui_text(&ren.ov, cw * 2, y + 3, ui_truncate(fmt.tprintf("タブ %d · %s", ti + 1, tab_title(tab)), sw - cw * 4 - pw), fade(cfg.fg, 0.8))
+			append(&app.agent_hits, Agent_Hit{y, y + uh + 8, ti, n})
+			y += uh + 8
+		}
 	}
 }
 
@@ -463,6 +515,8 @@ USAGE_CTL :: `usage: kuraokami ctl <command>
   read <id> [lines]          last lines of a pane's screen (default 40)
   send <id> <text>           type text into a pane
   submit <id> <text>         paste text and press Enter
+  output <id>                output of the last command in a pane (needs shell integration)
+  worktree <branch> [agent]  new tab with a git worktree on a new branch and an agent in it; prints its id
   new-tab [command...]       open a tab (optionally running a command); prints its id
   focus <id>                 switch to a pane
   split <id> right|down [command...]   split a pane (optionally running a command); prints the new id
@@ -511,6 +565,24 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		lines := 40
 		if len(a) >= 3 {if v, ok := strconv.parse_int(a[2]); ok do lines = clamp(v, 1, 10000)}
 		return pane_text(n.term, lines), false
+	case "output":
+		n, _, err := pane(a)
+		if n == nil do return err, false
+		t := n.term
+		sync.mutex_lock(&t.mu)
+		_, from, to, ok := output_before(t, max(i64))
+		sync.mutex_unlock(&t.mu)
+		if !ok do return "error: no command output (shell integration needed)\n", false
+		return fmt.tprintf("%s\n", lines_text(t, Selection{active = true, a = {from, 0}, b = {to, i64(t.cols - 1)}, term = t})), false
+	case "worktree":
+		if len(a) < 2 do return "error: branch name required\n", false
+		t, err := worktree_open(a[1], strings.join(a[2:], " ", context.temp_allocator))
+		if t == nil do return fmt.tprintf("error: %s\n", err), false
+		return fmt.tprintf("%d\n", t.pane_id), false
+	case "attach": // sent by a new `kuraokami` that finds this one without a window
+		if app.quick || !app.quick_hidden do return "error: this window is open\n", false
+		quick_show()
+		return "ok\n", false
 	case "send", "submit":
 		n, _, err := pane(a)
 		if n == nil do return err, false
@@ -530,13 +602,7 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		argv: []string = a[1:] if len(a) > 1 else nil
 		t := new_term(cwd, argv)
 		if t == nil do return "error: could not start\n", false
-		nn := new(Node)
-		nn.term = t
-		tab := new(Tab)
-		tab.root, tab.focus = nn, nn
-		append(&app.tabs, tab)
-		switch_tab(len(app.tabs) - 1)
-		layout()
+		add_tab(t)
 		return fmt.tprintf("%d\n", t.pane_id), false
 	case "focus":
 		n, tab, err := pane(a)

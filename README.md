@@ -23,7 +23,7 @@ Odin 製 ・ SDL3 + OpenGL 3.3 + FreeType ・ 何もしていないときは CPU
 | | |
 |---|---|
 | **速い** | 50 MB のテキストを約 0.80 秒で表示。パーサ単体で 1 秒あたり 270〜430 MB |
-| **軽い** | 約 1.6 MB の単一バイナリ。依存は SDL3・FreeType・fontconfig・libc だけ。GC もランタイムもない |
+| **軽い** | 約 2.3 MB の単一バイナリ。依存は SDL3・FreeType・fontconfig・libc だけ。GC もランタイムもない |
 | **省電力** | タイマーもポーリングもなし。何も起きていなければ完全に眠る。アニメーションは動いている間だけ描く |
 | **アニメーション** | カーソルのスライドと残像、フェードする点滅、スムーススクロール、Ghostty 互換のカスタムシェーダー |
 | **日本語** | IME のインライン変換、全角の幅、フォントの自動フォールバック、カラー絵文字、書記素クラスタ |
@@ -69,9 +69,13 @@ FreeBSD などの手順、macOS / Windows のビルド、ビルドの中身は [
 | `Ctrl+Shift+E` / `Ctrl+Shift+O` | 右に分割 / 下に分割 |
 | `Ctrl+Alt+矢印` | ペインを移動 |
 | `Ctrl+Shift+F` | スクロールバックを検索 |
+| `Ctrl+Shift+Space` / `Ctrl+Shift+L` | 画面のリンク・ファイル名・ハッシュを文字キーでコピー / 開く |
+| `Ctrl+Shift+X` | コピーモード（vi 風のキーで選択） |
+| `Ctrl+Shift+S` | コマンドの出力をまるごと選択 |
 | `Ctrl+Shift+P` | コマンドパレット（すべての操作を名前で探せる） |
 | `Ctrl+Shift+G` | AI エージェントのサイドバーと右パネル |
 | `Ctrl+Shift+J` | 全タブのエージェントを 1 つのタブに並べる |
+| `Ctrl+Shift+N` | 入力待ちのエージェントや未読の通知へ |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 文字の拡大 / 縮小 / 元に戻す |
 | `Ctrl+Shift+,` | 設定ファイルを開く |
 
@@ -90,7 +94,7 @@ custom-shader = builtin:aurora
 keybind = ctrl+shift+d=split_right
 ```
 
-組み込みのテーマは `kuraokami`（既定）、`tokyonight`、`catppuccin-mocha`、`dracula`、`gruvbox-dark`、`nord`、`solarized-dark` です。
+組み込みのテーマは `kuraokami`（既定）、`tokyonight`、`catppuccin-mocha`、`dracula`、`gruvbox-dark`、`nord`、`solarized-dark`、`catppuccin-latte`、`solarized-light` です。`theme = light:catppuccin-latte,dark:tokyonight` と書くと、OS の明暗に合わせて切り替わります。
 
 全項目は [設定リファレンス](https://kuraokami.pages.dev/#/config) にあります。
 
@@ -186,7 +190,8 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib"   # テスト
 ## 既知の制限
 
 - macOS と Windows は実機で確かめていません。Windows はデスクトップ通知と Kitty の共有メモリ転送に未対応です。
-- 背景のぼかしには未対応です（コンポジター側のプロトコルが必要）。
+- 背景のぼかし（`background-blur`）は、Wayland のコンポジタが対応している場合だけ働きます。
+- `keep-running` でウィンドウを閉じても動かし続けられますが、ログアウトとクラッシュでは終わります。
 - 英字だけの語はシェーピングを省くので、`www` のような英字だけの合字は出ません。
 - 起動時の fastfetch は Unix 系だけです。
 

@@ -178,8 +178,14 @@ draw_tabbar :: proc(w: int) {
 				room -= lw + cw
 			}
 		}
+		if p := &tb.focus.place; p.kind != .Here && room >= cw * 7 {
+			pw := draw_place(&ren.ov, lx, ty, p, room * 0.5) + cw * 0.5
+			lx += pw
+			room -= pw
+		}
 		label := ui_truncate(tab_title(tb), max(cw, room))
 		draw_ui_text(&ren.ov, lx, ty, label, fg)
+		if tb.progress.state != .None do draw_progress(&ren.ov, x0 + radius, top + 1, x1 - radius, top + 4, tb.progress)
 		if show_close && (active || hover) {
 			cx := x1 - cw * 1.6
 			cy := top + (H - top) / 2

@@ -170,7 +170,7 @@ test_osc :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, t.title, "my title")
 	testing.expect(tt, cell_link(row(t, 0)[0]) != 0)
 	testing.expect_value(tt, t.clipboard_set, "hi")
-	testing.expect_value(tt, len(t.prompts), 1)
+	testing.expect_value(tt, len(t.marks), 1)
 	feed(t, "\x1b]11;?\x1b\\")
 	testing.expect(tt, strings.has_prefix(string(t.reply[:]), "\x1b]11;rgb:"))
 }

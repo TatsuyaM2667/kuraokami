@@ -511,6 +511,7 @@ Rect :: struct {
 Selection :: struct {
 	active: bool,
 	a, b:   [2]i64, // {abs_line, col}
+	block:  bool, // the rectangle between a and b
 	term:   ^Term,
 }
 
@@ -520,13 +521,16 @@ in_selection :: proc(s: ^Selection, abs: i64, x: int) -> bool {
 	if a[0] > b[0] || (a[0] == b[0] && a[1] > b[1]) do a, b = b, a
 	p := [2]i64{abs, i64(x)}
 	if p[0] < a[0] || p[0] > b[0] do return false
+	if s.block do return p[1] >= min(a[1], b[1]) && p[1] <= max(a[1], b[1])
 	if p[0] == a[0] && p[1] < a[1] do return false
 	if p[0] == b[0] && p[1] > b[1] do return false
 	return true
 }
 
-light_bg :: proc() -> bool {
-	c := rgba(cfg.bg)
+light_bg :: proc() -> bool {return light_color(cfg.bg)}
+
+light_color :: proc(col: u32) -> bool {
+	c := rgba(col)
 	return int(c[0]) * 299 + int(c[1]) * 587 + int(c[2]) * 114 > 128 * 1000
 }
 
@@ -649,12 +653,15 @@ Snap :: struct {
 	abs:            []i64,
 	hl:             [][]u8, // search highlight per line (nil when no search)
 	clusters:       map[rune]string,
+	links:          map[u16]Link, // of the cells on screen; the uri may be stale, only its presence counts
 	palette:        [256]u32,
 	fg, bg, cursor: u32,
 	reverse:        bool,
 	cx, cy:         int,
 	cursor_hidden:  bool,
 	cursor_shape:   int,
+	extra:          map[u32]u8, // extra cursors
+	extra_fg, extra_bg: Cursor_Color,
 	off:            int,
 	frac, vis:      f32,
 	y0:             int,
@@ -673,6 +680,12 @@ snap_take :: proc(t: ^Term, o: Draw_Opts) -> Snap {
 		cy            = t.cy,
 		cursor_hidden = t.cursor_hidden,
 		cursor_shape  = t.cursor_shape,
+		extra_fg      = t.cursors_fg,
+		extra_bg      = t.cursors_bg,
+	}
+	if len(t.cursors) > 0 {
+		s.extra = make(map[u32]u8, len(t.cursors), context.temp_allocator)
+		for k, v in t.cursors do s.extra[k] = v
 	}
 	s.vis = clamp(o.view_vis, 0, f32(screen(t).count - t.rows))
 	s.off = int(math.floor(s.vis))
@@ -683,6 +696,7 @@ snap_take :: proc(t: ^Term, o: Draw_Opts) -> Snap {
 	s.abs = make([]i64, n, context.temp_allocator)
 	s.hl = make([][]u8, n, context.temp_allocator)
 	s.clusters = make(map[rune]string, 0, context.temp_allocator)
+	s.links = make(map[u16]Link, 0, context.temp_allocator)
 	ms := make([dynamic][2]int, context.temp_allocator)
 	for i in 0 ..< n {
 		y := s.y0 + i
@@ -693,6 +707,11 @@ snap_take :: proc(t: ^Term, o: Draw_Opts) -> Snap {
 		for c in line do if c.ch >= CLUSTER_BASE && c.ch not_in s.clusters {
 			buf: [4]u8
 			s.clusters[c.ch] = strings.clone(cell_text(t, c.ch, &buf), context.temp_allocator)
+		}
+		last := u16(0)
+		for c in line do if id := cell_link(c); id != last {
+			last = id
+			if id != 0 && int(id) < len(t.links) do s.links[id] = t.links[id]
 		}
 		if len(o.search) > 0 {
 			hl := make([]u8, t.cols, context.temp_allocator)
@@ -799,10 +818,24 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			   x == s.cx {
 				fg = bg
 			}
+			extra := u8(0)
+			extra_color := s.cursor
+			if len(s.extra) > 0 && vis < 0.999 && y >= 0 do if v, has := s.extra[cursor_key(x, y)]; has {
+				extra = v if v != 29 else 1 if shape <= 2 else 3 if shape <= 4 else 2
+				switch s.extra_bg.space {
+				case 1: extra_color = fg
+				case 2, 5: extra_color = snap_resolve(&s, s.extra_bg.c)
+				}
+				if extra == 1 && o.focused && o.cursor_alpha > 0.5 {
+					fg = bg
+					if s.extra_bg.space != 1 && (s.extra_fg.space == 2 || s.extra_fg.space == 5) do fg = snap_resolve(&s, s.extra_fg.c)
+				}
+			}
 			if .Dim in attr do fg = mix(fg, bg, 0.4)
 			px := f32(r.x + x * cw)
 			wcells := 2 if cell.wide == 1 else 1
 			if !is_default_bg do quad(&ren.bg, px, py, px + f32(cw * wcells), py + f32(ch), rgba(bg, cell_alpha))
+			if extra != 0 && o.cursor_alpha > 0.01 do draw_cursor(px, py, f32(cw), f32(ch), extra, !o.focused, rgba(extra_color, u8(o.cursor_alpha * 255)))
 			if cell.ch > ' ' && .Hidden not_in attr {
 				paint[x] = {
 					fg,
@@ -810,9 +843,13 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 					true,
 				}
 			}
-			if .Underline in attr || cell_link(cell) != 0 {
-				uy := py + f32(fonts.ascent) + 2
-				quad(&ren.fg, px, uy, px + f32(cw * wcells), uy + 1, rgba(fg))
+			if id := cell_link(cell); .Underline in attr || id != 0 {
+				link := s.links[id] if id != 0 else Link{}
+				if .Underline in attr || link.uri != "" {
+					ul := link.ul if .Underline in attr else .Single
+					uc := snap_resolve(&s, link.ul_color) if ul != .None && link.ul_color != DEF_FG && .Underline in attr else fg
+					draw_underline(&ren.fg, px, py, f32(cw * wcells), ul, rgba(uc))
+				}
 			}
 			if .Strike in attr {
 				sy := py + f32(ch) / 2
@@ -891,18 +928,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 				rgba(s.cursor, a / 3),
 			)
 		}
-		if !o.focused {
-			quad(&ren.ov, px, py, px + cwf, py + 1, cc)
-			quad(&ren.ov, px, py + chf - 1, px + cwf, py + chf, cc)
-			quad(&ren.ov, px, py, px + 1, py + chf, cc)
-			quad(&ren.ov, px + cwf - 1, py, px + cwf, py + chf, cc)
-		} else if block {
-			quad(&ren.bg, px, py, px + cwf, py + chf, cc)
-		} else if shape <= 4 {
-			quad(&ren.ov, px, py + chf - 2, px + cwf, py + chf, cc)
-		} else {
-			quad(&ren.ov, px, py, px + 2, py + chf, cc)
-		}
+		draw_cursor(px, py, cwf, chf, 1 if block else 3 if shape <= 4 else 2, !o.focused, cc)
 	}
 	if o.preedit != "" && o.focused {
 		px := f32(r.x + s.cx * cw)
@@ -919,6 +945,51 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 		sync.mutex_unlock(&t.mu)
 	} else do flush(&ren.fg, fonts.atlas)
 	flush(&ren.ov, fonts.atlas)
+}
+
+// kind: 1 block, 2 bar, 3 underline.
+draw_cursor :: proc(x, y, w, h: f32, kind: u8, hollow: bool, c: [4]u8) {
+	switch {
+	case hollow:
+		quad(&ren.ov, x, y, x + w, y + 1, c)
+		quad(&ren.ov, x, y + h - 1, x + w, y + h, c)
+		quad(&ren.ov, x, y, x + 1, y + h, c)
+		quad(&ren.ov, x + w - 1, y, x + w, y + h, c)
+	case kind == 1: quad(&ren.bg, x, y, x + w, y + h, c)
+	case kind == 3: quad(&ren.ov, x, y + h - 2, x + w, y + h, c)
+	case: quad(&ren.ov, x, y, x + 2, y + h, c)
+	}
+}
+
+// Drawn with plain quads in the pattern of the pixel column, so neighboring cells join without a seam.
+draw_underline :: proc(list: ^[dynamic]Vertex, x, y, w: f32, style: Underline_Style, col: [4]u8) {
+	th := max(1, math.round(f32(fonts.cell_h) / 18))
+	uy := y + f32(fonts.ascent) + 2
+	low := y + f32(fonts.cell_h) - th // never into the next line
+	switch style {
+	case .None, .Single:
+		quad(list, x, uy, x + w, uy + 1, col)
+	case .Double:
+		uy = min(uy, low - 2 * th)
+		quad(list, x, uy, x + w, uy + th, col)
+		quad(list, x, uy + 2 * th, x + w, uy + 3 * th, col)
+	case .Curly:
+		amp := max(1, f32(fonts.cell_h) / 14)
+		mid := min(uy + amp, low - amp)
+		period := f32(fonts.cell_w)
+		for i := f32(0); i < w; i += 1 {
+			cy := mid + math.sin((x + i) / period * math.TAU) * amp
+			quad(list, x + i, cy, x + i + 1, cy + th, col)
+		}
+	case .Dotted:
+		for i := f32(0); i < w; i += 1 do if int((x + i) / th) % 3 == 0 do quad(list, x + i, uy, x + i + 1, uy + th, col)
+	case .Dashed:
+		q := w / 4 if w <= f32(fonts.cell_w) else w / 8 // half of each cell, centered on the seams
+		for i := f32(0); i < w; i += 4 * q {
+			quad(list, x + i, uy, x + i + q, uy + th, col)
+			quad(list, x + i + 3 * q, uy, x + i + 4 * q, uy + th, col)
+		}
+	}
 }
 
 LIGATURE_CHARS :: "!#$%&*+-./:;<=>?@\\^_|~[](){}'\"`,"

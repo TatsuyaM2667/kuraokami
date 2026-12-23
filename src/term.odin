@@ -55,7 +55,17 @@ Cell :: struct {
 }
 #assert(size_of(Cell) == 12)
 
-MAX_LINKS :: 1 << 14 // OSC 8 ids (0 = no link)
+MAX_LINKS :: 1 << 14 // Link ids (0 = none)
+
+Underline_Style :: enum u8 {None, Single, Double, Curly, Dotted, Dashed} // the values of SGR 4:n
+
+// What does not fit into a cell and few cells have: the target of an OSC 8 link, and an underline that is
+// not a plain one in the text color. Cells hold the index into Term.links.
+Link :: struct {
+	uri:      string, // "" = no link, only the underline
+	ul_color: u32, // DEF_FG = the text color
+	ul:       Underline_Style,
+}
 
 attrs :: #force_inline proc "contextless" (c: Cell) -> Attrs {return transmute(Attrs)c.attr_bits}
 attr_mask :: #force_inline proc "contextless" (a: Attrs) -> u8 {return transmute(u8)a}
@@ -71,6 +81,7 @@ BLANK :: Cell{_a = {ch = ' '}, _b = {fg = DEF_FG}, _c = {bg = DEF_BG}}
 
 Line :: struct {
 	cells:   []Cell,
+	pack:    []u8, // the line in compressed form (then cells is nil), see scrollback_pack.odin
 	wrapped: bool, // continues on the next line (soft wrap) - drives reflow and copy
 }
 
@@ -79,6 +90,7 @@ Ring :: struct {
 	buf:   []Line,
 	head:  int,
 	count: int,
+	repack: bool, // a packed line was read (and so expanded) again
 }
 
 // (head + i) % len without the division (20-40 cycles, on every cell write): head < len and i is
@@ -90,16 +102,21 @@ ring_idx :: #force_inline proc(r: ^Ring, i: int) -> int {
 }
 
 ring_ln :: #force_inline proc(r: ^Ring, i: int) -> ^Line {
-	return &r.buf[ring_idx(r, i)]
+	l := &r.buf[ring_idx(r, i)]
+	if l.pack != nil {
+		line_unpack(l)
+		r.repack = true
+	}
+	return l
 }
 
 ring_line :: #force_inline proc(r: ^Ring, i: int) -> []Cell {
-	return r.buf[ring_idx(r, i)].cells
+	return ring_ln(r, i).cells
 }
 
 new_line :: proc(cols: int) -> Line {
 	l := Line {
-		cells = make([]Cell, cols),
+		cells = cells_alloc(cols),
 	}
 	for &c in l.cells do c = BLANK
 	return l
@@ -115,7 +132,7 @@ ring_make :: proc(cap_, cols, rows: int) -> Ring {
 }
 
 ring_free :: proc(r: ^Ring) {
-	for l in r.buf do delete(l.cells)
+	for l in r.buf {cells_free(l.cells); delete(l.pack)}
 	delete(r.buf)
 }
 
@@ -135,6 +152,8 @@ Saved :: struct {
 	pen:     Cell,
 	origin:  bool,
 	charset: bool,
+	ul:       Underline_Style,
+	ul_color: u32,
 }
 
 Term :: struct {
@@ -149,6 +168,8 @@ Term :: struct {
 	cy:                                                                                                     int,
 	wrap_pending:                                                                                               bool,
 	pen:                                                                                                        Cell,
+	ul:                                                                                                         Underline_Style, // of the pen, with the Underline attribute
+	ul_color:                                                                                                   u32,
 	saved,
 	saved_alt:                                                                                           Saved,
 	top,
@@ -183,6 +204,7 @@ Term :: struct {
 	total_pushed:                                                                                               i64, // lines ever pushed off the top of primary (absolute line base)
 	// Deferred blanking (see flush_pending): row pend-1 of the screen holds real cells only in [0, pend_w);
 	// the rest is stale and becomes pend_blank when flushed. pend == 0: nothing pending. Never set outside term_feed.
+	ul_fancy: bool, // ul or ul_color is more than a plain underline
 	pend, pend_w: int,
 	pend_blank: Cell,
 	dirty:                                                                                                      bool,
@@ -204,13 +226,28 @@ Term :: struct {
 	title_changed:                                                                                              bool,
 	cwd:                                                                                                        string,
 	clipboard_set:                                                                                              string,
+	cursors:                                                                                                    map[u32]u8, // extra cursors: cursor_key -> shape 1 2 3 29
+	cursors_fg, cursors_bg:                                                                                     Cursor_Color,
+	unseen, vis_notify:                                                                                         bool, // nobody can see the pane; it wants to know (mode 2033)
+	contexts:                                                                                                   [dynamic]Context, // OSC 3008, outermost first
+	paste_mime:                                                                                                 bool, // mode 5522
+	paste_pw:                                                                                                   string, // one-time password of the last paste (UI thread)
+	paste_primary:                                                                                              bool,
+	clip_write:                                                                                                 ^Clip_Write, // being received
+	clip_reqs:                                                                                                  [dynamic]Clip_Request,
+	note_parts, notes:                                                                                          [dynamic]^Note, // OSC 99: incomplete, ready
 	clipboard_pending:                                                                                          bool,
 	bell:                                                                                                       bool,
 	notify:                                                                                                     [dynamic]string,
-	links:                                                                                                      [dynamic]string,
-	link_ids:                                                                                                   map[string]u16,
-	cur_link:                                                                                                   u16,
-	prompts:                                                                                                    [dynamic]i64,
+	links:                                                                                                      [dynamic]Link,
+	link_ids:                                                                                                   map[Link]u16,
+	cur_link:                                                                                                   u16, // id for uri + ul + ul_color
+	uris:                                                                                                       map[string]string, // owns the link targets; equal ones share a string
+	cur_uri:                                                                                                    string, // OSC 8, owned by links
+	marks:                                                                                                      [dynamic]Mark, // one per shell prompt, oldest first (OSC 133)
+	progress:                                                                                                   Progress, // OSC 9;4
+	color_notify:                                                                                               bool, // mode 2031: tell the program when the theme turns light or dark
+	pack_pos:                                                                                                   i64, // lines before this one have been through compression
 	cmd_start:                                                                                                  time.Tick, // OSC 133;C
 	cmd_running:                                                                                                bool,
 	cmd_done:                                                                                                   Cmd_Done, // set on OSC 133;D, consumed by the UI thread
@@ -255,12 +292,14 @@ term_init :: proc(t: ^Term, cols, rows: int) {
 	t.primary = ring_make(rows + t.scrollback, cols, rows)
 	t.alt = ring_make(rows, cols, rows)
 	t.pen = BLANK
+	t.ul_color = DEF_FG
+	t.saved.pen, t.saved.ul_color, t.saved_alt.pen, t.saved_alt.ul_color = BLANK, DEF_FG, BLANK, DEF_FG
 	t.top, t.bot = 0, rows - 1
 	t.autowrap = true
 	t.alt_scroll = true
 	t.tabs = make([]bool, cols)
 	for i := 0; i < cols; i += 8 do t.tabs[i] = true
-	append(&t.links, "")
+	append(&t.links, Link{})
 	palette_reset(t)
 	t.dirty = true
 }
@@ -275,16 +314,29 @@ term_destroy :: proc(t: ^Term) {
 	delete(t.clipboard_set)
 	delete(t.agent.name)
 	delete(t.agent.detail)
-	for s in t.links do delete(s)
+	for s in t.uris do delete(s)
+	delete(t.uris)
 	delete(t.links)
 	delete(t.link_ids)
 	for s in t.clusters do delete(s)
 	delete(t.clusters)
 	delete(t.cluster_ids)
-	delete(t.prompts)
+	for m in t.marks do delete(m.cmd)
+	delete(t.marks)
 	delete(t.reply)
 	delete(t.wq)
 	delete(t.notify)
+	delete(t.cursors)
+	for c in t.contexts do delete(c.id)
+	delete(t.contexts)
+	delete(t.paste_pw)
+	clip_write_free(t.clip_write)
+	for r in t.clip_reqs do clip_request_free(r)
+	delete(t.clip_reqs)
+	for n in t.note_parts do note_free(n)
+	delete(t.note_parts)
+	for n in t.notes do note_free(n)
+	delete(t.notes)
 	gfx_destroy(&t.gfx)
 }
 
@@ -380,10 +432,10 @@ scroll_up :: proc(t: ^Term, n: int) {
 	if !t.use_alt && t.top == 0 && t.bot == t.rows - 1 {
 		for k in 0 ..< n {
 			if r.count < len(r.buf) {
-				ln := ring_ln(r, r.count)
+				ln := ring_ln(r, r.count) // may hold a line dropped by "clear scrollback"
 				if len(ln.cells) != t.cols {
-					delete(ln.cells)
-					ln.cells = make([]Cell, t.cols)
+					cells_free(ln.cells)
+					ln.cells = cells_alloc(t.cols)
 				}
 				if k < n - 1 do clear_cells(t, ln.cells)
 				ln.wrapped = false
@@ -391,6 +443,11 @@ scroll_up :: proc(t: ^Term, n: int) {
 			} else {
 				old := &r.buf[r.head]
 				r.head = (r.head + 1) % len(r.buf)
+				if old.pack != nil {
+					delete(old.pack)
+					old.pack = nil
+					old.cells = cells_alloc(t.cols)
+				}
 				if k < n - 1 do clear_cells(t, old.cells)
 				old.wrapped = false
 			}
@@ -503,12 +560,12 @@ reflow :: proc(
 		for cl in out[k].cells do if !is_blank(cl) {last = k; break}
 	}
 	keep := min(len(out), last + 1, cur_row + rows)
-	for k in keep ..< len(out) do delete(out[k].cells)
+	for k in keep ..< len(out) do cells_free(out[k].cells)
 	resize(&out, keep)
 	for len(out) < rows do append(&out, new_line(cols))
 	start := max(0, len(out) - cap_)
 	if line_map != nil do for &m in line_map do m = m - start if m >= start && m < len(out) else -1
-	for k in 0 ..< start do delete(out[k].cells)
+	for k in 0 ..< start do cells_free(out[k].cells)
 	nr := Ring {
 		buf = make([]Line, max(cap_, rows)),
 	}
@@ -966,7 +1023,8 @@ term_feed :: proc(t: ^Term, data: []u8) {
 			t.state = .Ground
 		case .Csi:
 			// Parameter bytes in a tight loop (SGR-heavy output is mostly digits and semicolons).
-			if b >= '0' && b <= ';' && b != ':' {
+			if t.priv == '>' && b < 0x40 && len(t.strbuf) < 1 << 16 do append(&t.strbuf, b) // extra cursors: more than fits in params
+			else if b >= '0' && b <= ';' && b != ':' {
 				i = csi_params(t, data, i) - 1
 				continue
 			}
@@ -984,6 +1042,7 @@ term_feed :: proc(t: ^Term, data: []u8) {
 				}
 			case '<', '=', '>', '?':
 				t.priv = b
+				if b == '>' do clear(&t.strbuf)
 			case 0x20 ..= 0x2f:
 				t.inter = b
 			case 0x40 ..= 0x7e:
@@ -1096,6 +1155,11 @@ esc_dispatch :: proc(t: ^Term, b: u8) {
 full_reset :: proc(t: ^Term) {
 	if t.use_alt do set_alt(t, false, false)
 	t.pen = BLANK
+	t.cur_uri = ""
+	ul_set(t, .None, DEF_FG)
+	t.progress, t.color_notify = {}, false
+	cursors_clear(t)
+	t.cursors_fg, t.cursors_bg, t.vis_notify, t.paste_mime = {}, {}, false, false
 	t.cx, t.cy = 0, 0
 	t.top, t.bot = 0, t.rows - 1
 	t.app_cursor, t.app_keypad, t.bracketed, t.focus_events, t.mouse_sgr =
@@ -1113,13 +1177,14 @@ full_reset :: proc(t: ^Term) {
 
 save_cursor :: proc(t: ^Term) {
 	s := &t.saved_alt if t.use_alt else &t.saved
-	s^ = Saved{t.cx, t.cy, t.pen, t.origin, t.charset_g0_line}
+	s^ = Saved{t.cx, t.cy, t.pen, t.origin, t.charset_g0_line, t.ul, t.ul_color}
 }
 
 restore_cursor :: proc(t: ^Term) {
 	s := &t.saved_alt if t.use_alt else &t.saved
 	t.cx, t.cy = min(s.x, t.cols - 1), min(s.y, t.rows - 1)
 	t.pen, t.origin, t.charset_g0_line = s.pen, s.origin, s.charset
+	ul_set(t, s.ul, s.ul_color)
 	t.wrap_pending = false
 }
 
@@ -1127,6 +1192,7 @@ set_alt :: proc(t: ^Term, on: bool, clear_it: bool) {
 	if on == t.use_alt do return
 	t.use_alt = on
 	t.view_off = 0
+	cursors_clear(t)
 	if on && clear_it {
 		gfx_clear_visible(&t.gfx, screen_top_abs(t), t.rows) // images, like the text, belong to the previous program
 		for y in 0 ..< t.rows {
@@ -1227,13 +1293,26 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 					st = 1 if t.bracketed else 2
 				case 2026:
 					st = 1 if t.sync_output else 2
+				case 2031:
+					st = 1 if t.color_notify else 2
+				case 2033:
+					st = 1 if t.vis_notify else 2
+				case 5522:
+					st = 1 if t.paste_mime else 2
 				}
 				reply(t, fmt.tprintf("\x1b[?%d;%d$y", mode, st))
 			}
+		case 'n':
+			if t.params[0] == 996 do reply(t, color_scheme_report(t)) // "are you light or dark?"
+			if t.params[0] == 998 do reply(t, visibility_report(t))
 		}
 		return
 	}
 	if t.priv == '>' {
+		if t.inter == ' ' && b == 'q' {
+			cursors_command(t, strings.trim_right_space(string(t.strbuf[:])))
+			return
+		}
 		switch b {
 		case 'c':
 			reply(t, "\x1b[>1;10;0c")
@@ -1275,8 +1354,10 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 			for t.cx < t.cols - 1 && !t.tabs[t.cx] do t.cx += 1
 		}
 	case 'J':
+		if v := param(t, 0, 0); v == 2 || v == 3 || v == 22 do cursors_clear(t)
 		switch param(t, 0, 0) {
 		case 0:
+			if t.cx == 0 && t.cy == 0 do marks_cleared(t)
 			clear_cells(t, row(t, t.cy)[t.cx:])
 			fix_wide(t, row(t, t.cy))
 			row_ln(t, t.cy).wrapped = false
@@ -1286,6 +1367,7 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 			clear_cells(t, row(t, t.cy)[:t.cx + 1])
 			fix_wide(t, row(t, t.cy))
 		case 2:
+			marks_cleared(t)
 			for y in 0 ..< t.rows do clear_row(t, y)
 			// History must not soft-wrap into the cleared screen (reflow would join them).
 			if r := screen(t); r.count > t.rows do ring_ln(r, r.count - t.rows - 1).wrapped = false
@@ -1426,6 +1508,13 @@ set_mode_private :: proc(t: ^Term, m: int, on: bool) {
 		t.alt_scroll = on
 	case 2004:
 		t.bracketed = on
+	case 2031:
+		t.color_notify = on
+	case 2033:
+		t.vis_notify = on
+		if on do reply(t, visibility_report(t))
+	case 5522:
+		t.paste_mime = on
 	case 2026:
 		t.sync_output = on
 		if on do t.sync_since = time.tick_now()
@@ -1455,9 +1544,31 @@ sgr_color :: proc(t: ^Term, i: ^int) -> (u32, bool) {
 	return 0, false
 }
 
+// Id for the current link target and underline. Only called when one of them changes or is not plain.
+link_update :: proc(t: ^Term) {
+	l := Link{t.cur_uri, DEF_FG, .None}
+	if .Underline in attrs(t.pen) && (t.ul > .Single || t.ul_color != DEF_FG) do l.ul, l.ul_color = max(t.ul, .Single), t.ul_color
+	if l == (Link{"", DEF_FG, .None}) {t.cur_link = 0; return}
+	if id, ok := t.link_ids[l]; ok {t.cur_link = id; return}
+	// Ids are never reused. Half of them stay reserved for links, so a program that prints a rainbow of
+	// underline colors only loses the colors (its underlines become plain ones).
+	if len(t.links) >= (MAX_LINKS / 2 if l.uri == "" else MAX_LINKS) {t.cur_link = 0; return}
+	append(&t.links, l)
+	t.cur_link = u16(len(t.links) - 1)
+	t.link_ids[l] = t.cur_link
+}
+
+// After the attribute bits: the style only matters where text is underlined.
+ul_set :: proc(t: ^Term, style: Underline_Style, color: u32) {
+	t.ul, t.ul_color = style, color
+	t.ul_fancy = style > .Single || color != DEF_FG
+	link_update(t)
+}
+
 sgr :: proc(t: ^Term) {
 	if t.nparams == 0 {
 		t.pen.fg, t.pen.bg, t.pen.attr_bits = DEF_FG, DEF_BG, 0
+		if t.ul_fancy do ul_set(t, .None, DEF_FG)
 		return
 	}
 	for i := 0; i < t.nparams; i += 1 {
@@ -1465,6 +1576,7 @@ sgr :: proc(t: ^Term) {
 		switch p {
 		case 0:
 			t.pen.fg, t.pen.bg, t.pen.attr_bits = DEF_FG, DEF_BG, 0
+			if t.ul_fancy do ul_set(t, .None, DEF_FG)
 		case 1:
 			t.pen.attr_bits |= attr_mask({.Bold})
 		case 2:
@@ -1475,8 +1587,12 @@ sgr :: proc(t: ^Term) {
 			if i + 1 < t.nparams && t.sub[i + 1] {
 				if t.params[i + 1] == 0 do t.pen.attr_bits &~= attr_mask({.Underline})
 				else do t.pen.attr_bits |= attr_mask({.Underline})
+				ul_set(t, Underline_Style(t.params[i + 1]) if t.params[i + 1] <= int(max(Underline_Style)) else .Single, t.ul_color)
 				i += 1
-			} else do t.pen.attr_bits |= attr_mask({.Underline})
+			} else {
+				t.pen.attr_bits |= attr_mask({.Underline})
+				if t.ul_fancy do ul_set(t, .Single, t.ul_color)
+			}
 		case 5, 6:
 			t.pen.attr_bits |= attr_mask({.Blink})
 		case 7:
@@ -1487,12 +1603,14 @@ sgr :: proc(t: ^Term) {
 			t.pen.attr_bits |= attr_mask({.Strike})
 		case 21:
 			t.pen.attr_bits |= attr_mask({.Underline})
+			ul_set(t, .Double, t.ul_color)
 		case 22:
 			t.pen.attr_bits &~= attr_mask({.Bold, .Dim})
 		case 23:
 			t.pen.attr_bits &~= attr_mask({.Italic})
 		case 24:
 			t.pen.attr_bits &~= attr_mask({.Underline})
+			if t.ul_fancy do ul_set(t, .None, t.ul_color)
 		case 25:
 			t.pen.attr_bits &~= attr_mask({.Blink})
 		case 27:
@@ -1514,7 +1632,9 @@ sgr :: proc(t: ^Term) {
 		case 49:
 			t.pen.bg = DEF_BG
 		case 58:
-			sgr_color(t, &i) // underline color: parsed, not rendered
+			if c, ok := sgr_color(t, &i); ok do ul_set(t, t.ul, c)
+		case 59:
+			if t.ul_fancy do ul_set(t, t.ul, DEF_FG)
 		case 90 ..= 97:
 			t.pen.fg = PAL | u32(p - 90 + 8)
 		case 100 ..= 107:
@@ -1561,6 +1681,11 @@ osc_dispatch :: proc(t: ^Term) {
 		delete(t.title)
 		t.title = strings.clone(rest)
 		t.title_changed = true
+		// kuraokami's shell integration sets the title to the command line right after 133;C.
+		if m := last_mark(t); m != nil && t.cmd_running && m.cmd == "" && m.out >= 0 && m.end < 0 {
+			m.cmd = strings.clone(clip_bytes(rest, 200))
+			context_on_command(t, m.cmd)
+		}
 		agent_on_title(t)
 	case 4:
 		parts := strings.split(rest, ";", context.temp_allocator)
@@ -1596,17 +1721,16 @@ osc_dispatch :: proc(t: ^Term) {
 	case 8:
 		i := strings.index_byte(rest, ';')
 		uri := "" if i < 0 else rest[i + 1:]
-		if uri == "" || len(uri) > 4096 do t.cur_link = 0
-		else if id, ok := t.link_ids[uri]; ok do t.cur_link = id
-		else // same URI reuses its id (ls --hyperlink repeats them)
-		if len(t.links) >= MAX_LINKS do t.cur_link = 0
+		if uri == "" || len(uri) > 4096 do t.cur_uri = ""
+		else if own, have := t.uris[uri]; have do t.cur_uri = own // ls --hyperlink repeats them
+		else if len(t.links) >= MAX_LINKS do t.cur_uri = ""
 		else {
-			owned := strings.clone(uri)
-			append(&t.links, owned)
-			t.cur_link = u16(len(t.links) - 1)
-			t.link_ids[owned] = t.cur_link
+			t.cur_uri = strings.clone(uri)
+			t.uris[t.cur_uri] = t.cur_uri
 		}
+		link_update(t)
 	case 9:
+		if conemu_command(t, rest) do return // 9;4 (progress) and its relatives are not notifications
 		if len(t.notify) < 4 do append(&t.notify, strings.clone(rest[:min(len(rest), 512)]))
 		agent_attention(t)
 	case 777:
@@ -1619,6 +1743,12 @@ osc_dispatch :: proc(t: ^Term) {
 		p := target[code - 10]
 		if rest == "?" do color_reply(t, code, p^)
 		else if c, ok2 := parse_color_spec(rest); ok2 do p^ = c
+	case 99:
+		note_command(t, rest)
+	case 3008:
+		context_command(t, rest)
+	case 5522:
+		clipboard_command(t, rest)
 	case 52:
 		i := strings.index_byte(rest, ';')
 		if i < 0 do return
@@ -1646,23 +1776,27 @@ osc_dispatch :: proc(t: ^Term) {
 		t.cursor_color = cfg.cursor
 	case 133:
 		if strings.has_prefix(rest, "A") {
-			abs := t.total_pushed + i64(t.cy)
-			if len(t.prompts) == 0 || t.prompts[len(t.prompts) - 1] != abs do append(&t.prompts, abs)
+			mark_prompt(t)
+			t.progress = {} // whatever was running is over
 			// A prompt means no full-screen program runs: undo what a crashed one left on (clicks would
 			// type escape codes into the shell, the cursor would stay hidden). Modes shells set themselves
 			// after the prompt (bracketed paste, cursor keys, focus, kitty keyboard) are left alone.
 			if !t.use_alt do t.mouse_mode, t.cursor_hidden = 0, false
-			if len(t.prompts) > 4096 do remove_range(&t.prompts, 0, 1024)
 		} else if strings.has_prefix(rest, "C") {
 			agent_on_command_start(t)
 			t.cmd_start = time.tick_now()
 			t.cmd_running = true
+			if m := last_mark(t); m != nil && m.out < 0 && !t.use_alt do m.out = t.total_pushed + i64(t.cy) + (1 if t.cx > 0 else 0)
 		} else if strings.has_prefix(rest, "D") && t.cmd_running {
 			// OSC 133;D;<status>: remember the finished command for the completion notification.
 			t.cmd_running = false
 			status := 0
 			if i := strings.index_byte(rest, ';'); i >= 0 do status, _ = strconv.parse_int(rest[i + 1:])
 			t.cmd_done = {time.duration_seconds(time.tick_since(t.cmd_start)), status, true}
+			if m := last_mark(t); m != nil && m.out >= 0 && m.end < 0 && !t.use_alt {
+				m.end = max(m.out, t.total_pushed + i64(t.cy) + (1 if t.cx > 0 else 0))
+				m.status, m.secs = status, t.cmd_done.seconds
+			}
 			agent_on_command_end(t)
 		}
 	}
@@ -1837,8 +1971,21 @@ remap_anchors :: proc(t: ^Term, line_map: []int, old_base, new_base: i64) {
 		else do unordered_remove(&g.placements, i)
 	}
 	n := 0
-	for pr in t.prompts {
-		if a, ok := remap(line_map, old_base, new_base, pr); ok {t.prompts[n] = a; n += 1}
+	for m in t.marks {
+		m := m
+		ok: bool
+		if m.prompt, ok = remap(line_map, old_base, new_base, m.prompt); !ok {delete(m.cmd); continue}
+		// The line after the output may be past the last one that was kept: follow the line before it.
+		for p in ([2]^i64{&m.out, &m.end}) do if p^ > 0 {
+			a, ok2 := remap(line_map, old_base, new_base, p^)
+			if !ok2 {
+				a, ok2 = remap(line_map, old_base, new_base, p^ - 1)
+				a += 1
+			}
+			p^ = a if ok2 else -1
+		}
+		t.marks[n] = m
+		n += 1
 	}
-	resize(&t.prompts, n)
+	resize(&t.marks, n)
 }
