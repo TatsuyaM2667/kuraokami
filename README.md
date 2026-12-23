@@ -28,7 +28,7 @@ Odin 製 ・ SDL3 + OpenGL 3.3 + FreeType ・ 何もしていないときは CPU
 | **アニメーション** | カーソルのスライドと残像、フェードする点滅、スムーススクロール、Ghostty 互換のカスタムシェーダー |
 | **日本語** | IME のインライン変換、全角の幅、フォントの自動フォールバック、カラー絵文字、書記素クラスタ |
 | **画像と動画** | Kitty graphics protocol（`mpv --vo=kitty` で動画再生）と Sixel |
-| **AI エージェント** | Claude Code や Codex などを自動で見つけ、作業中・入力待ち・完了をサイドバーとタブに表示 |
+| **AI エージェント** | Claude Code や Codex などを自動で見つけ、作業中・入力待ち・完了をサイドバーとタブに表示。モデルやトークンは右パネルに |
 | **すぐ快適** | zsh / bash / fish のシェル統合、入力候補、ハイライト、git 対応のプロンプトを内蔵。設定なしで使える |
 
 ## インストール
@@ -69,7 +69,7 @@ FreeBSD などの手順、macOS / Windows のビルド、ビルドの中身は [
 | `Ctrl+Alt+矢印` | ペインを移動 |
 | `Ctrl+Shift+F` | スクロールバックを検索 |
 | `Ctrl+Shift+P` | コマンドパレット（すべての操作を名前で探せる） |
-| `Ctrl+Shift+G` | AI エージェントのサイドバー |
+| `Ctrl+Shift+G` | AI エージェントのサイドバーと右パネル |
 | `Ctrl+Shift+J` | 全タブのエージェントを 1 つのタブに並べる |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 文字の拡大 / 縮小 / 元に戻す |
 | `Ctrl+Shift+,` | 設定ファイルを開く |
@@ -95,7 +95,7 @@ keybind = ctrl+shift+d=split_right
 
 ## AI コーディングエージェント
 
-Claude Code、opencode、Codex、Gemini CLI、aider などを**いつも通り起動するだけ**で、kuraokami が状態を追います。エージェント側の設定はいりません。
+Claude Code、opencode、Codex、Gemini CLI、aider などを**いつも通り起動するだけ**で、kuraokami が状態を追います。状態の表示に、エージェント側の設定はいりません。
 
 | 状態 | 意味 |
 |---|---|
@@ -103,6 +103,29 @@ Claude Code、opencode、Codex、Gemini CLI、aider などを**いつも通り�
 | 入力待ち | あなたの返事を待っている（ベル、通知、画面の `(y/n)` など） |
 | 待機中 | 応答を終えて、次の指示を待っている |
 | 完了 | エージェントが終了した |
+
+### 右パネル
+
+フォーカス中のペインで Claude Code、Codex、Gemini CLI、opencode、Antigravity（`agy`）のどれかが動いている間は、ウィンドウの右にパネルが出ます。
+
+| ページ | できること |
+|---|---|
+| 概要 | モデルと Effort の切り替え、トークンとコンテキストの使用量、プランの使用率、タスク、編集したファイルの確認 |
+| コマンド | よく使うスラッシュコマンドをクリックで入力欄に入れる |
+| 履歴 | そのフォルダの過去のセッションを開き直す |
+
+出る項目はエージェントによって違います（たとえば Gemini CLI には Effort とプランの使用率がありません）。値は、各エージェントが手元に書いている記録から読みます。
+
+次の値だけは、1 回の登録が必要です。
+
+```sh
+kuraokami claude-status --install   # Claude Code のプランの使用率
+kuraokami agy-status --install      # Antigravity のトークンとプランの使用率
+```
+
+Codex、opencode、Antigravity の一部の表示には `libsqlite3` を使います。パネルがいらなければ、設定に `agent-panel = false` と書いてください。エージェントごとの違いは [右パネルの説明](https://kuraokami.pages.dev/#/agents) にあります。
+
+### 通知とスクリプトからの操作
 
 見ていないタブのエージェントが入力待ちになると、デスクトップに通知します。`kuraokami ctl` を使えば、スクリプトや別のエージェントから、ペインの一覧・画面の読み取り・入力の送信・待ち合わせができます。
 
