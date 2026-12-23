@@ -51,7 +51,8 @@ fi
 
 # Release keeps bounds checks: every byte the parser sees may come from an attacker, so an indexing bug
 # must stop the program instead of writing past an array. Only audited hot loops opt out (#no_bounds_check).
-if [ "$MODE" = debug ]; then OPT="-debug -o:none"; else OPT="-o:speed"; fi
+# Release names only the file in error messages, not the directory it was built in.
+if [ "$MODE" = debug ]; then OPT="-debug -o:none"; else OPT="-o:speed -source-code-locations:filename"; fi
 # Cap zlib/PNG output so a compressed image from the PTY cannot inflate into gigabytes.
 odin build src -out:kuraokami $OPT -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456 \
 	-extra-linker-flags:"-L$(pwd)/lib $LDIRS"
