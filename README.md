@@ -108,6 +108,10 @@ Claude Code、opencode、Codex、Gemini CLI、aider などを**いつも通り�
 
 フォーカス中のペインで Claude Code、Codex、Gemini CLI、opencode、Antigravity（`agy`）のどれかが動いている間は、ウィンドウの右にパネルが出ます。
 
+![Codex を動かしているときの右パネル。モデル、Effort、タスク、プランの使用量、トークン、コンテキストが並ぶ](assets/agent-panel.png)
+
+<sub>Codex の例。会話と使用量は見本のデータ。</sub>
+
 | ページ | できること |
 |---|---|
 | 概要 | モデルと Effort の切り替え、トークンとコンテキストの使用量、プランの使用率、タスク、編集したファイルの確認 |
