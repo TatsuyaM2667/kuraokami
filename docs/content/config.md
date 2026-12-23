@@ -7,7 +7,8 @@
 ## 文法
 
 ```ini title="~/.config/kuraokami/config"
-# コメント（行頭の # から行末まで。行の途中の # はコメントにならない）
+# コメント（行頭の # から行末まで）
+font-size = 14  # 値の後ろにも書ける
 key = value
 # 前後の空白は無視される
 key=value
@@ -17,8 +18,8 @@ palette = 1=#ff0000
 keybind = ctrl+shift+t=new_tab
 ```
 
-> [!PITFALL]
-> `font-size = 14  # 大きめ` のように**値の後ろにコメントを書くことはできません**。`#` 以降も値の一部になり、不正な値として無視されます。色の `#ff0000` と区別できないためです。コメントは必ず独立した行に書いてください。
+> [!NOTE]
+> 値の後ろのコメントは、`#` の**両側に空白**が必要です。`background = #ff0000` のような色と区別するためです。正規表現を書く `trigger` の行だけは、値の後ろにコメントを書けません。
 
 - 1 行に 1 項目。空行は無視
 - **後に書いたものが勝ち**（`theme` の後に色を書けば、テーマの色を上書き）
@@ -174,10 +175,10 @@ keybind = ctrl+shift+t=new_tab
 file     = { line , newline } ;
 line     = blank | comment | entry ;
 blank    = { space } ;
-comment  = { space } , "#" , { any } ;              (* 行頭の # だけ *)
+comment  = { space } , "#" , { any } ;              (* 行頭の #。値の後ろでは " # " 以降 *)
 entry    = { space } , key , { space } , "=" , value ;
 key      = { any - "=" } ;                          (* 前後の空白を除く *)
-value    = { any } ;                                (* 前後の空白を除く。= や # を含んでよい *)
+value    = { any } ;                                (* 前後の空白を除く。= を含んでよい *)
 ```
 
 キーと値は**最初の `=`** で分けます。値の中の `=`（`palette = 1=#ff0000`、`keybind = ctrl+t=new_tab`）はそのまま値に入ります。

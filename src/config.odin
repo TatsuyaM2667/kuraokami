@@ -204,6 +204,8 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 		eq := strings.index_byte(l, '=')
 		if eq < 0 {append(errs, fmt.tprintf("line %d: expected key = value", ln + 1)); continue}
 		k, v := strings.trim_space(l[:eq]), strings.trim_space(l[eq + 1:])
+		// A comment after the value: "#" between spaces, so colors (#ff0000) stay values. A regex may contain it.
+		if i := strings.index(v, " # "); i >= 0 && k != "trigger" do v = strings.trim_space(v[:i])
 		bad := false
 		switch k {
 		case "font-family":
