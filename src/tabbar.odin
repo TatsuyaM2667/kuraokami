@@ -1,6 +1,8 @@
 package kuraokami
 
 import "core:fmt"
+import "core:slice"
+import "core:strings"
 import sdl "vendor:sdl3"
 
 // Browser-style tab bar: tabs sized like a browser's (shrinking as they multiply), a × on each
@@ -46,8 +48,74 @@ close_tab :: proc(i: int) {
 	if i < 0 || i >= len(app.tabs) do return
 	tab := app.tabs[i]
 	app.cur = i
+	if len(app.tabs) == 1 do session_save() // the window goes with it
+	closed_push(tab, i)
 	for tab.root.term == nil do close_leaf(tab, tab.focus)
-	close_pane(tab.root)
+	close_pane(tab.root, false)
+}
+
+// Something other than an idle shell runs in it.
+tab_busy :: proc(tab: ^Tab) -> bool {
+	leaves := make([dynamic]^Node, context.temp_allocator)
+	collect_leaves(tab.root, &leaves)
+	for l in leaves do if l.term.program || pty_busy(l.term) do return true
+	return false
+}
+
+// Close every other tab, or those to the right. Tabs with a running program stay: reopening brings back
+// the folder, not the program.
+close_tabs :: proc(right_only: bool) {
+	keep := current_tab()
+	closed, busy := 0, 0
+	for i := len(app.tabs) - 1; i >= 0; i -= 1 {
+		if app.tabs[i] == keep {
+			if right_only do break
+			continue
+		}
+		if tab_busy(app.tabs[i]) {busy += 1; continue}
+		close_tab(i)
+		closed += 1
+	}
+	for tab, i in app.tabs do if tab == keep do app.cur = i
+	app.tab_prev = -1
+	layout()
+	kept := fmt.tprintf("（実行中の %d 個は残しました）", busy) if busy > 0 else ""
+	show_toast(fmt.tprintf("%d 個のタブを閉じました%s", closed, kept))
+}
+
+// Tabs of the same folder side by side; the order within a folder stays.
+sort_tabs :: proc() {
+	Key :: struct {
+		tab: ^Tab,
+		cwd: string,
+	}
+	cur := current_tab()
+	keys := make([dynamic]Key, context.temp_allocator)
+	for tab in app.tabs do append(&keys, Key{tab, shell_cwd(tab.focus.term)})
+	slice.stable_sort_by(keys[:], proc(a, b: Key) -> bool {return a.cwd < b.cwd})
+	for k, i in keys {
+		app.tabs[i] = k.tab
+		if k.tab == cur do app.cur = i
+	}
+	app.tab_prev = -1
+	app.redraw = true
+}
+
+rename_open :: proc() {
+	palette_open()
+	app.renaming = current_tab()
+	for r in app.renaming.name do append(&app.palette_text, r)
+}
+
+rename_done :: proc() {
+	for tab in app.tabs do if tab == app.renaming { 	// it may have closed meanwhile
+		b := strings.builder_make()
+		for r in app.palette_text[:min(len(app.palette_text), 60)] do if r >= ' ' && r != 0x7f do strings.write_rune(&b, r)
+		delete(tab.name)
+		tab.name = strings.clone(strings.trim_space(strings.to_string(b)))
+		strings.builder_destroy(&b)
+	}
+	app.palette_on, app.renaming = false, nil
 }
 
 move_tab :: proc(from, to: int) {
@@ -163,6 +231,13 @@ tabbar_button :: proc(e: sdl.MouseButtonEvent, px, w: int) -> bool {
 	case hit.index >= len(app.tabs):
 	case e.button == 2 || (e.button == 1 && hit.close):
 		close_tab(hit.index)
+	case e.button == 3: // the palette, narrowed to what can be done with tabs
+		switch_tab(hit.index)
+		palette_open()
+		append(&app.palette_text, 'タ', 'ブ')
+	case e.button == 1 && e.clicks == 2:
+		switch_tab(hit.index)
+		rename_open()
 	case e.button == 1:
 		switch_tab(hit.index)
 		app.tab_drag = hit.index

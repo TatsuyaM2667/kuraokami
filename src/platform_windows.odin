@@ -114,6 +114,7 @@ pty_free :: proc(t: ^Term) {
 
 pty_cwd :: proc(t: ^Term) -> string {return ""}
 pty_job_cwd :: proc(t: ^Term) -> string {return ""}
+pty_busy :: proc(t: ^Term) -> bool {return t.cmd_running}
 
 spawn_detached :: proc(args: []string) {
 	if len(args) == 0 do return

@@ -46,6 +46,13 @@ Action :: enum u8 {
 	Collapse_Agents,
 	Agents_Tile,
 	Toggle_Zoom,
+	Reopen_Tab,
+	Rename_Tab,
+	Move_Tab_Left,
+	Move_Tab_Right,
+	Sort_Tabs,
+	Close_Other_Tabs,
+	Close_Tabs_Right,
 	Unbind,
 }
 
@@ -68,6 +75,7 @@ DEFAULT_BINDS := [?]string {
 	"ctrl+shift+a=select_all",
 	"ctrl+shift+t=new_tab",
 	"ctrl+shift+w=close_pane",
+	"ctrl+shift+y=reopen_tab",
 	"ctrl+shift+e=split_right",
 	"ctrl+shift+o=split_down",
 	"ctrl+alt+left=focus_left",

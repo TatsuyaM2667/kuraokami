@@ -13,6 +13,7 @@ Palette_Kind :: enum u8 {
 	Action,
 	Theme,
 	Shader,
+	Session,
 }
 
 Palette_Item :: struct {
@@ -64,6 +65,13 @@ ACTION_LABELS := [Action]string {
 	.Collapse_Agents   = "エージェント一覧を折りたたむ / 広げる",
 	.Agents_Tile       = "AI エージェントを 1 つのタブに並べる",
 	.Toggle_Zoom       = "ペインを最大化 / 元に戻す",
+	.Reopen_Tab        = "閉じたタブを元に戻す",
+	.Rename_Tab        = "タブに名前を付ける",
+	.Move_Tab_Left     = "タブを左へ移動",
+	.Move_Tab_Right    = "タブを右へ移動",
+	.Sort_Tabs         = "タブをフォルダごとに並べる",
+	.Close_Other_Tabs  = "ほかのタブを閉じる（実行中は残す）",
+	.Close_Tabs_Right  = "右側のタブを閉じる（実行中は残す）",
 	.Unbind            = "",
 }
 
@@ -84,6 +92,7 @@ palette_items :: proc() -> []Palette_Item {
 			},
 		)
 	}
+	for s, i in app.saved do append(&items, Palette_Item{label = s.label, kind = .Session, arg = i})
 	for th in BUILTIN_THEMES do append(&items, Palette_Item{label = fmt.tprintf("テーマ: %s", th.name), kind = .Theme, name = th.name})
 	for sh in BUILTIN_SHADERS do append(&items, Palette_Item{label = fmt.tprintf("シェーダー: %s", sh.name), kind = .Shader, name = fmt.tprintf("builtin:%s", sh.name)})
 	append(&items, Palette_Item{label = "シェーダー: なし", kind = .Shader, name = ""})
@@ -103,6 +112,7 @@ palette_match :: proc(it: Palette_Item, q: []rune) -> bool {
 }
 
 palette_filtered :: proc() -> []Palette_Item {
+	if app.renaming != nil do return nil
 	out := make([dynamic]Palette_Item, context.temp_allocator)
 	for it in palette_items() do if palette_match(it, app.palette_text[:]) do append(&out, it)
 	return out[:]
@@ -123,6 +133,8 @@ bind_label :: proc(a: Action, arg: int) -> string {
 }
 
 palette_open :: proc() {
+	sessions_scan()
+	app.renaming = nil
 	app.palette_on = true
 	clear(&app.palette_text)
 	app.palette_sel = 0
@@ -159,6 +171,8 @@ palette_run :: proc(it: Palette_Item) {
 				it.name,
 			),
 		)
+	case .Session:
+		session_open(it.arg)
 	case .Shader:
 		cfg.custom_shader = strings.clone(it.name)
 		if e := post_shader_load(cfg.custom_shader); e != "" do show_toast(e)
@@ -167,6 +181,7 @@ palette_run :: proc(it: Palette_Item) {
 
 palette_key :: proc(e: sdl.KeyboardEvent) {
 	items := palette_filtered()
+	if app.renaming != nil && (e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {rename_done(); app.redraw = true; return}
 	switch e.key {
 	case sdl.K_ESCAPE:
 		app.palette_on = false
@@ -184,7 +199,7 @@ palette_key :: proc(e: sdl.KeyboardEvent) {
 }
 
 palette_text_input :: proc(text: string) {
-	for r in text do append(&app.palette_text, unicode.to_lower(r))
+	for r in text do append(&app.palette_text, r if app.renaming != nil else unicode.to_lower(r))
 	app.palette_sel = 0
 	app.redraw = true
 }
@@ -201,13 +216,13 @@ palette_draw :: proc(w, h: int) {
 	y := f32(h) * 0.14 - slide
 	shown := min(len(items), 12)
 	box_bg := mix(cfg.bg, cfg.fg, 0.08)
-	quad(&ren.ov, x - 8, y - 8, x + bw + 8, y + f32((shown + 1) * ch) + 16, rgba(box_bg, 245))
+	quad(&ren.ov, x - 8, y - 8, x + bw + 8, y + f32((max(shown, 1) + 1) * ch) + 16, rgba(box_bg, 245))
 	query := utf8.runes_to_string(app.palette_text[:], context.temp_allocator)
 	draw_text(
 		&ren.ov,
 		x,
 		y,
-		truncate_cells(fmt.tprintf("❯ %s%s▏", query, app.preedit), cols),
+		truncate_cells(fmt.tprintf("%s %s%s▏", "タブの名前:" if app.renaming != nil else "❯", query, app.preedit), cols),
 		cfg.fg,
 		box_bg,
 	)
@@ -226,5 +241,5 @@ palette_draw :: proc(w, h: int) {
 		if keys != "" do draw_text(&ren.ov, x + bw - f32((strings.rune_count(keys) + 1) * cw), y, keys, mix(fg, bg, 0.4), bg)
 		y += f32(ch)
 	}
-	if len(items) == 0 do draw_text(&ren.ov, x, y, " 該当なし", mix(cfg.fg, box_bg, 0.4), box_bg)
+	if len(items) == 0 do draw_text(&ren.ov, x, y, " Enter で決定（空なら自動の名前に戻る）" if app.renaming != nil else " 該当なし", mix(cfg.fg, box_bg, 0.4), box_bg)
 }

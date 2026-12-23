@@ -22,6 +22,7 @@
 |---|---|---|
 | `Ctrl+Shift+T` | `new_tab` | 新しいタブ（今のディレクトリで） |
 | `Ctrl+Shift+W` | `close_pane` | ペインを閉じる（最後のペインならタブを閉じる） |
+| `Ctrl+Shift+Y` | `reopen_tab` | 閉じたタブを元に戻す（なければ前回のウィンドウを復元） |
 | `Ctrl+Shift+E` | `split_right` | 右に分割 |
 | `Ctrl+Shift+O` | `split_down` | 下に分割 |
 | `Ctrl+Alt+←/→/↑/↓` | `focus_left` など | 隣のペインへ |
@@ -118,6 +119,7 @@ keybind = ctrl+1=goto_tab:1           # 引数付き
 | `focus_left` `focus_right` `focus_up` `focus_down` | ペインの移動 |
 | `resize_left` `resize_right` `resize_up` `resize_down` `equalize_splits` | 分割の大きさ |
 | `next_tab` `prev_tab` `goto_tab:N` | タブの移動 |
+| `reopen_tab` `rename_tab` `move_tab_left` `move_tab_right` `sort_tabs` `close_other_tabs` `close_tabs_right` | タブの整理 |
 | `scroll_page_up` `scroll_page_down` `scroll_top` `scroll_bottom` | スクロール |
 | `prompt_prev` `prompt_next` | プロンプトへジャンプ |
 | `font_inc` `font_dec` `font_reset` | 文字の大きさ |

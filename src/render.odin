@@ -871,6 +871,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			}
 		}
 	}
+	draw_season(&s, r)
 	// Cursor (animated position, blink alpha, smear trail).
 	if show_cursor && o.preedit == "" && o.cursor_alpha > 0.01 {
 		px := f32(r.x) + o.cursor[0]

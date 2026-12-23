@@ -133,6 +133,13 @@ pty_cwd :: proc(t: ^Term) -> string {
 	return ""
 }
 
+// A program (not the shell) owns the terminal right now.
+pty_busy :: proc(t: ^Term) -> bool {
+	if t.exited do return false
+	fg := i32(posix.tcgetpgrp(posix.FD(t.pty.fd)))
+	return fg > 0 && fg != t.pty.pid
+}
+
 // Current directory of the foreground job: after `cd dir && claude` the shell has not reported dir yet.
 pty_job_cwd :: proc(t: ^Term) -> string {
 	when ODIN_OS == .Linux {

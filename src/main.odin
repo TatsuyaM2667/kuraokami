@@ -35,6 +35,7 @@ Node :: struct {
 
 Tab :: struct {
 	root, focus: ^Node,
+	name:        string, // given by the user; "" = follow the focused pane
 	agent_state: Agent_State, // most urgent agent state in this tab (tab bar icon)
 	agent_kind:    Agent_Kind, // which agent that is (its icon); copied, so no string outlives the Term
 	agent_initial: rune,
@@ -71,6 +72,7 @@ App :: struct {
 	// animation clocks (seconds)
 	t0, now, last_frame:                                f64,
 	start_time:                                         f64,
+	season_start:                                       f64, // seasonal animation: window start, new tab, config change
 	bell_time:                                          f64,
 	tab_anim_start:                                     f64,
 	tab_prev:                                           int,
@@ -98,6 +100,10 @@ App :: struct {
 	palette_text:                                       [dynamic]rune,
 	palette_sel:                                        int,
 	palette_time:                                       f64,
+	renaming:                                           ^Tab, // the palette asks for this tab's name
+	closed:                                             [dynamic]Closed_Tab, // tabs closed in this window, latest last
+	saved:                                              [dynamic]Saved_Session, // refreshed when the palette opens
+	session_loaded:                                     bool, // restored the newest saved session at launch
 }
 
 app: App
@@ -114,7 +120,7 @@ quick_show :: proc() {
 	_ = sdl.ShowWindow(app.window)
 	_ = sdl.RaiseWindow(app.window)
 	app.quick_hidden = false
-	app.start_time = app.now // replay the fade-in
+	app.start_time, app.season_start = app.now, app.now // replay the fade-in
 	app.redraw = true
 }
 
@@ -242,6 +248,7 @@ new_term :: proc(cwd: string, argv: []string = nil) -> ^Term {
 	term_init(t, cols, rows)
 	args := argv
 	env: [][2]string
+	t.program = argv != nil || (len(app.exec_argv) > 0 && len(app.tabs) == 0)
 	if args == nil do args, env = shell_argv()
 	// Every pane knows its id and how to reach kuraokami (`kuraokami ctl`, used by agents).
 	pane_counter += 1
@@ -282,6 +289,7 @@ new_tab :: proc() {
 	tab := new(Tab)
 	tab.root, tab.focus = n, n
 	append(&app.tabs, tab)
+	app.season_start = app.now
 	if len(app.tabs) > 1 do switch_tab(len(app.tabs) - 1)
 	layout()
 }
@@ -380,7 +388,7 @@ agents_tile :: proc() {
 	for n in leaves {
 		for tab, i in app.tabs {
 			if !contains_leaf(tab.root, n) do continue
-			if !detach_leaf(tab, n) {free(tab); ordered_remove(&app.tabs, i)}
+			if !detach_leaf(tab, n) {delete(tab.name); free(tab); ordered_remove(&app.tabs, i)}
 			break
 		}
 	}
@@ -407,11 +415,13 @@ build_chain :: proc(nodes: []^Node, vertical: bool) -> ^Node {
 	return p
 }
 
-close_pane :: proc(leaf: ^Node) {
+close_pane :: proc(leaf: ^Node, remember := true) {
 	if app.drag != nil do app.drag = nil
 	for tab, i in app.tabs {
 		if !contains_leaf(tab.root, leaf) do continue
+		if remember && tab.root == leaf do closed_push(tab, i)
 		if !close_leaf(tab, leaf) {
+			delete(tab.name)
 			free(tab)
 			ordered_remove(&app.tabs, i)
 			if len(app.tabs) == 0 {
@@ -420,6 +430,7 @@ close_pane :: proc(leaf: ^Node) {
 				return
 			}
 			app.tab_prev = -1
+			if i < app.cur do app.cur -= 1 // stay on the same tab
 			app.cur = min(app.cur, len(app.tabs) - 1)
 		}
 		break
@@ -502,7 +513,9 @@ set_font_size :: proc(pt: f32) {
 }
 
 apply_config :: proc() {
+	season, secs := cfg.season, cfg.season_seconds
 	errs := config_load()
+	if cfg.season != season || cfg.season_seconds != secs do app.season_start = app.now // show the new one
 	set_font_size(cfg.font_size)
 	for tab in app.tabs do for_leaves(tab.root, proc(n: ^Node, _: rawptr) {
 			t := n.term
@@ -689,6 +702,7 @@ draw_dividers :: proc(n: ^Node) {
 }
 
 tab_title :: proc(tab: ^Tab) -> string {
+	if tab.name != "" do return tab.name
 	t := tab.focus.term
 	title := t.title if t.title != "" else "kuraokami"
 	// A directory title (shell integration sets the cwd) shows just the folder name, like a browser
@@ -1079,6 +1093,20 @@ run_action :: proc(b: Keybind) {
 		layout()
 	case .Agents_Tile:
 		agents_tile()
+	case .Reopen_Tab:
+		reopen_tab()
+	case .Rename_Tab:
+		rename_open()
+	case .Move_Tab_Left:
+		move_tab(app.cur, app.cur - 1)
+	case .Move_Tab_Right:
+		move_tab(app.cur, app.cur + 1)
+	case .Sort_Tabs:
+		sort_tabs()
+	case .Close_Other_Tabs:
+		close_tabs(false)
+	case .Close_Tabs_Right:
+		close_tabs(true)
 	case .Toggle_Zoom:
 		toggle_zoom(current_tab())
 	case .Command_Palette:
@@ -1112,6 +1140,8 @@ SAMPLE_CONFIG :: `# kuraokami config (hot-reloaded on save)
 # cursor-trail = true
 # smooth-scroll = true
 # custom-shader = builtin:aurora   # builtin:crt builtin:aurora builtin:cursor-glow or a .glsl path
+# season-effect = auto         # off auto snow christmas sakura fireflies momiji
+# season-effect-seconds = 30   # 0 = never stops
 # startup-fetch = true
 # keybind = ctrl+shift+d=split_right
 `
@@ -1843,6 +1873,7 @@ main :: proc() {
 	app.t0 = now_s()
 	app.now = app.t0
 	app.start_time, app.last_frame, app.last_input = app.now, app.now, app.now
+	app.season_start = app.now
 	app.bell_time, app.tab_anim_start = -100, -100
 	app.tab_prev = -1
 	thread.join(font_init_thread)
@@ -1903,6 +1934,7 @@ main :: proc() {
 		}
 		// Animated fetch logo: wake exactly at its next frame (15 fps), not every vsync.
 		if lms := logo_anim_tick(); lms >= 0 do timeout = lms if timeout < 0 else min(timeout, lms)
+		if sms := season_tick(); sms >= 0 do timeout = sms if timeout < 0 else min(timeout, sms)
 		// Running agents: re-check once a second (working -> idle needs time to pass). No agents, no wakeups.
 		if ams := agent_tick(); ams >= 0 do timeout = ams if timeout < 0 else min(timeout, ams)
 		got := sdl.WaitEvent(&ev) if timeout < 0 else sdl.WaitEventTimeout(&ev, timeout)
@@ -1931,7 +1963,7 @@ handle_event :: proc(ev: ^sdl.Event) {
 	#partial switch ev.type {
 	case .QUIT:
 		if app.quick {quick_hide(); return} 	// the quick terminal stays alive in the background
-		if cfg.restore_session && len(app.exec_argv) == 0 do session_save()
+		session_save()
 		app.running = false
 	case .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_RESIZED:
 		layout()

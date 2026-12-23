@@ -31,6 +31,8 @@ Config :: struct {
 	visual_bell:        bool,
 	custom_shader:      string,
 	shader_animation:   bool,
+	season:             Season, // seasonal ASCII animation
+	season_seconds:     f64, // how long it plays; 0 = forever
 	// startup
 	startup_fetch:      bool,
 	shell_integration:  bool,
@@ -109,6 +111,8 @@ config_defaults :: proc() {
 		smooth_scroll      = true,
 		visual_bell        = true,
 		shader_animation   = true,
+		season             = .Auto,
+		season_seconds     = 30,
 		startup_fetch      = true,
 		shell_integration  = true,
 		shell_preset       = true,
@@ -253,6 +257,12 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			cfg.custom_shader = strings.clone(v)
 		case "custom-shader-animation":
 			cfg.shader_animation = parse_bool(v)
+		case "season-effect":
+			bad = true
+			for name, s in SEASON_NAMES do if name == v do cfg.season, bad = s, false
+		case "season-effect-seconds":
+			if f, ok := strconv.parse_f64(v); ok && f >= 0 do cfg.season_seconds = f
+			else do bad = true
 		case "startup-fetch":
 			cfg.startup_fetch = parse_bool(v)
 		case "shell-integration":

@@ -215,6 +215,7 @@ Term :: struct {
 	cmd_running:                                                                                                bool,
 	cmd_done:                                                                                                   Cmd_Done, // set on OSC 133;D, consumed by the UI thread
 	agent:           Agent, // AI coding agent running in this pane (agent.odin)
+	program:         bool, // runs a given command, not the shell
 	pane_id:         int, // stable id for `kuraokami ctl`
 	palette:                                                                                                    [256]u32,
 	fg_color,

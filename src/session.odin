@@ -2,12 +2,28 @@ package kuraokami
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
+import "core:time"
 
-// Session restore: closing the window saves tabs, splits, ratios and each pane's cwd;
-// the next launch rebuilds them. Exiting every shell yourself starts fresh next time.
-// shortcut: scrollback contents are not saved (only layout + directories).
+// Closing a window saves its tabs, splits, ratios, tab names and each pane's cwd; the last few windows are
+// kept (session, session.1, ...) and can be brought back from the palette or with reopen_tab.
+// With restore-session the newest one comes back by itself. Tabs closed in this window are kept in memory.
+// shortcut: scrollback contents and running programs are not saved (only layout + directories).
+
+SESSION_KEEP :: 5
+CLOSED_KEEP :: 20
+
+Closed_Tab :: struct {
+	text:  string, // the tab in the format of the session file
+	index: int,
+}
+
+Saved_Session :: struct {
+	path, label: string,
+}
 
 session_path :: proc() -> string {
 	when ODIN_OS == .Windows {
@@ -24,10 +40,7 @@ collect_leaves :: proc(n: ^Node, out: ^[dynamic]^Node) {
 	collect_leaves(n.b, out)
 }
 
-session_save :: proc() {
-	if len(app.tabs) == 0 do return
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "kuraokami-session 1\nfont %v\nactive %d\n", app.font_pt, app.cur)
+write_tab :: proc(b: ^strings.Builder, tab: ^Tab) {
 	write_node :: proc(b: ^strings.Builder, n: ^Node) {
 		if n.term != nil {
 			cwd := shell_cwd(n.term)
@@ -39,28 +52,154 @@ session_save :: proc() {
 		write_node(b, n.a)
 		write_node(b, n.b)
 	}
-	for tab in app.tabs {
-		leaves := make([dynamic]^Node, context.temp_allocator)
-		collect_leaves(tab.root, &leaves)
-		focus := 0
-		for l, i in leaves do if l == tab.focus do focus = i
-		fmt.sbprintf(&b, "tab %d\n", focus)
-		write_node(&b, tab.root)
-	}
-	path := session_path()
-	_ = os.make_directory_all(path[:strings.last_index_byte(path, '/')])
-	_ = os.write_entire_file(path, transmute([]u8)strings.to_string(b))
+	leaves := make([dynamic]^Node, context.temp_allocator)
+	collect_leaves(tab.root, &leaves)
+	focus := 0
+	for l, i in leaves do if l == tab.focus do focus = i
+	if tab.name != "" do fmt.sbprintf(b, "name %s\n", tab.name)
+	fmt.sbprintf(b, "tab %d\n", focus)
+	write_node(b, tab.root)
 }
 
-session_forget :: proc() {_ = os.remove(session_path())}
+// One unnamed tab with one pane: nothing worth bringing back.
+session_trivial :: proc(text: string) -> bool {
+	return strings.count(text, "\nleaf") <= 1 && !strings.contains(text, "\nname ")
+}
 
-// Rebuilds tabs from the saved session. Returns false (and creates nothing) if there is none.
+session_file :: proc(path: string, i: int) -> string {
+	return path if i == 0 else fmt.tprintf("%s.%d", path, i)
+}
+
+// Makes room for a new newest session: session -> session.1 -> ... The oldest one goes.
+session_rotate :: proc(path: string) {
+	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	if err != nil do return
+	if session_trivial(string(data)) {_ = os.remove(path); return}
+	for i := SESSION_KEEP - 2; i >= 0; i -= 1 do _ = os.rename(session_file(path, i), session_file(path, i + 1))
+}
+
+session_save :: proc() {
+	if len(app.tabs) == 0 || app.quick || len(app.exec_argv) > 0 do return
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "kuraokami-session 1\nfont %v\nactive %d\n", app.font_pt, app.cur)
+	for tab in app.tabs do write_tab(&b, tab)
+	text := strings.to_string(b)
+	if session_trivial(text) && !cfg.restore_session do return
+	path := session_path()
+	_ = os.make_directory_all(path[:strings.last_index_byte(path, '/')])
+	if !app.session_loaded do session_rotate(path) // else this window is the newer state of that file
+	tmp := fmt.tprintf("%s.%d.tmp", path, os.get_pid())
+	if os.write_entire_file(tmp, transmute([]u8)text, {.Read_User, .Write_User}) != nil || os.rename(tmp, path) != nil do _ = os.remove(tmp)
+}
+
+// Every shell exited on purpose: the next launch starts fresh, the saved session stays in the history.
+session_forget :: proc() {if cfg.restore_session do session_rotate(session_path())}
+
+// The saved sessions, newest first, with a line that tells them apart.
+sessions_scan :: proc() {
+	for s in app.saved {delete(s.path); delete(s.label)}
+	clear(&app.saved)
+	for i in 0 ..< SESSION_KEEP {
+		if i == 0 && app.session_loaded do continue // it is this window
+		path := session_file(session_path(), i)
+		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+		if err != nil || session_trivial(string(data)) do continue
+		at, _ := os.modification_time_by_path(path)
+		append(&app.saved, Saved_Session{strings.clone(path), session_label(string(data), app_time_ago(at))})
+	}
+}
+
+app_time_ago :: proc(at: time.Time) -> string {
+	m := int(time.duration_minutes(time.since(at)))
+	switch {
+	case m < 1: return "たった今"
+	case m < 60: return fmt.tprintf("%d 分前", m)
+	case m < 60 * 24: return fmt.tprintf("%d 時間前", m / 60)
+	}
+	return fmt.tprintf("%d 日前", m / (60 * 24))
+}
+
+// "前回のセッションを復元（3 時間前）: 4 タブ kuraokami, docs"
+session_label :: proc(text, ago: string) -> string {
+	names := make([dynamic]string, context.temp_allocator)
+	tabs := 0
+	named := false
+	rest := text
+	for line in strings.split_lines_iterator(&rest) {
+		n := ""
+		switch {
+		case strings.has_prefix(line, "tab "): tabs += 1
+		case strings.has_prefix(line, "name "): n, named = line[5:], true
+		case strings.has_prefix(line, "leaf "):
+			if named do named = false // the name stands for the first pane
+			else do n = line[strings.last_index_byte(line, '/') + 1:]
+		}
+		if n != "" && !slice.contains(names[:], n) do append(&names, n)
+	}
+	return fmt.aprintf("前回のセッションを復元（%s）: %d タブ %s", ago, tabs, strings.join(names[:], ", ", context.temp_allocator))
+}
+
+// Rebuild saved session i in this window, next to the tabs already here.
+session_open :: proc(i: int) {
+	if i < 0 || i >= len(app.saved) do return
+	path := app.saved[i].path
+	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	base := len(app.tabs)
+	blank := app.tabs[0] if base == 1 && tab_blank(app.tabs[0]) else nil
+	if err != nil || !session_build(string(data)) {show_toast("セッションを復元できませんでした"); return}
+	show_toast(fmt.tprintf("%d 個のタブを復元しました", len(app.tabs) - base))
+	if blank != nil do close_pane(blank.root, false) // else every restore would add one empty tab
+	if !app.quick && len(app.exec_argv) == 0 do _ = os.remove(path) // it lives on in this window, which is saved when it closes
+}
+
+// Still as it opened: an idle shell in the starting folder that has not filled one screen.
+tab_blank :: proc(tab: ^Tab) -> bool {
+	t := tab.root.term
+	if t == nil || tab.name != "" || tab_busy(tab) || shell_cwd(t) != start_dir() do return false
+	sync.mutex_lock(&t.mu)
+	defer sync.mutex_unlock(&t.mu)
+	return t.total_pushed == 0
+}
+
+// Remember a tab that is about to close.
+closed_push :: proc(tab: ^Tab, index: int) {
+	b := strings.builder_make()
+	strings.write_string(&b, "kuraokami-session 1\n")
+	write_tab(&b, tab)
+	if len(app.closed) >= CLOSED_KEEP {
+		delete(app.closed[0].text)
+		ordered_remove(&app.closed, 0)
+	}
+	append(&app.closed, Closed_Tab{strings.to_string(b), index})
+}
+
+// Like a browser: the tab closed last, and when there is none left, the last window.
+reopen_tab :: proc() {
+	if len(app.closed) == 0 {
+		sessions_scan()
+		if len(app.saved) == 0 {show_toast("元に戻せるタブはありません"); return}
+		session_open(0)
+		return
+	}
+	c := pop(&app.closed)
+	defer delete(c.text)
+	if session_build(c.text) do move_tab(app.cur, min(c.index, len(app.tabs) - 1))
+}
+
 session_restore :: proc() -> bool {
 	data, err := os.read_entire_file_from_path(session_path(), context.temp_allocator)
 	if err != nil do return false
-	lines := strings.split_lines(strings.trim_space(string(data)), context.temp_allocator)
+	app.session_loaded = session_build(string(data))
+	return app.session_loaded
+}
+
+// Adds the tabs of a saved session after the open ones and shows its active tab. False: nothing was added.
+session_build :: proc(text: string) -> bool {
+	lines := strings.split_lines(strings.trim_space(text), context.temp_allocator)
 	if len(lines) == 0 || lines[0] != "kuraokami-session 1" do return false
+	base := len(app.tabs)
 	active := 0
+	name := ""
 	i := 1
 	parse_node :: proc(lines: []string, i: ^int) -> ^Node {
 		if i^ >= len(lines) do return nil
@@ -88,12 +227,13 @@ session_restore :: proc() -> bool {
 		return n
 	}
 	for i < len(lines) {
+		if strings.has_prefix(lines[i], "name ") do name = lines[i][5:]
 		f := strings.fields(lines[i], context.temp_allocator)
 		i += 1
 		if len(f) != 2 do continue
 		switch f[0] {
 		case "font":
-			if pt, ok := strconv.parse_f32(f[1]); ok && pt >= 4 && pt <= 200 && pt != app.font_pt do set_font_size(pt)
+			if pt, ok := strconv.parse_f32(f[1]); ok && base == 0 && pt >= 4 && pt <= 200 && pt != app.font_pt do set_font_size(pt)
 		case "active":
 			active, _ = strconv.parse_int(f[1])
 		case "tab":
@@ -104,11 +244,14 @@ session_restore :: proc() -> bool {
 			collect_leaves(root, &leaves)
 			tab := new(Tab)
 			tab.root, tab.focus = root, leaves[clamp(focus, 0, len(leaves) - 1)]
+			tab.name = strings.clone(name)
+			name = ""
 			append(&app.tabs, tab)
 		}
 	}
-	if len(app.tabs) == 0 do return false
-	app.cur = clamp(active, 0, len(app.tabs) - 1)
+	if len(app.tabs) == base do return false
+	app.cur = clamp(base + active, base, len(app.tabs) - 1)
+	app.tab_prev = -1
 	layout()
 	return true
 }

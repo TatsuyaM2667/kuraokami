@@ -74,6 +74,8 @@ keybind = ctrl+shift+t=new_tab
 | `visual-bell` | `true` | ベルで画面を光らせる |
 | `custom-shader` | — | `builtin:crt` / `builtin:aurora` / `builtin:cursor-glow` / GLSL ファイルのパス |
 | `custom-shader-animation` | `true` | シェーダーの `iTime` を進め、フォーカス中は毎フレーム描く |
+| `season-effect` | `auto` | 季節の ASCII アニメーション。`off` / `auto` / `snow` / `christmas` / `sakura` / `fireflies` / `momiji` |
+| `season-effect-seconds` | `30` | 季節のアニメーションの長さ（秒）。`0` で止めない |
 
 ## シェルと起動
 
@@ -88,7 +90,7 @@ keybind = ctrl+shift+t=new_tab
 | `fetch-logo` | — | [fastfetch とロゴ](#/fastfetch) 参照 |
 | `fetch-logo-size` | `30x14` | 画像ロゴの大きさ（セル）。幅 4〜200、高さ 2〜100 |
 | `fetch-logo-animate-seconds` | `30` | 動くロゴの再生秒数。`0` で無限 |
-| `restore-session` | `false` | 終了時のタブ・分割・ディレクトリを次回復元 |
+| `restore-session` | `false` | 前回のタブ・分割・ディレクトリを起動時に自動で復元（`false` でも保存はされ、`Ctrl+Shift+Y` で戻せる） |
 
 ## スクロールとクリップボード
 

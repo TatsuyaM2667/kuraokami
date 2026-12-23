@@ -65,6 +65,7 @@ FreeBSD などの手順、macOS / Windows のビルド、ビルドの中身は [
 |---|---|
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | コピー / 貼り付け |
 | `Ctrl+Shift+T` / `Ctrl+Shift+W` | 新しいタブ / 閉じる |
+| `Ctrl+Shift+Y` | 閉じたタブを元に戻す（なければ前回のウィンドウを復元） |
 | `Ctrl+Shift+E` / `Ctrl+Shift+O` | 右に分割 / 下に分割 |
 | `Ctrl+Alt+矢印` | ペインを移動 |
 | `Ctrl+Shift+F` | スクロールバックを検索 |
