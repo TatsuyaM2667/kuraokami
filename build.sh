@@ -20,7 +20,9 @@ mkdir -p lib
 if [ ! -f lib/kb_text_shape.a ] || [ third_party/kbts/src/kb_text_shape.h -nt lib/kb_text_shape.a ]; then
 	echo "compiling third_party/kbts (kb_text_shape)"
 	# -g0: zig cc emits debug info by default (+600 KB in the final binary)
-	$CC -O2 -g0 -fPIC -c third_party/kbts/src/kb_text_shape.c -o lib/kb_text_shape.o
+	# zig cc wants gcc's or clang's crtbegin.o even to compile one file, and stops where it finds none.
+	set -- -O2 -g0 -fPIC -c third_party/kbts/src/kb_text_shape.c -o lib/kb_text_shape.o
+	$CC "$@" || { echo "$CC failed: trying cc"; cc "$@"; }
 	rm -f lib/kb_text_shape.a
 	$AR rcs lib/kb_text_shape.a lib/kb_text_shape.o
 	rm -f lib/kb_text_shape.o
