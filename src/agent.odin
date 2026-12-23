@@ -127,7 +127,7 @@ agent_user_input :: proc(t: ^Term) {
 }
 
 // Phrases agents print when they wait for a yes/no or a choice.
-ASK_PATTERNS := [?]string{"do you want", "(y/n)", "[y/n]", "y/n)", "[y/n]?", "allow ", "approve", "permission", "許可", "continue?", "press enter", "❯ 1."}
+ASK_PATTERNS := [?]string{"do you want", "(y/n)", "[y/n]", "y/n)", "[y/n]?", "allow ", "approve", "permission", "許可", "continue?", "press enter", "enter to confirm", "trust this folder", "❯ 1."}
 
 screen_asks_user :: proc(t: ^Term) -> bool {
 	b := strings.builder_make(context.temp_allocator)
@@ -236,6 +236,7 @@ agent_tick :: proc() -> i32 {
 		if kind, _ := agent_kind(r.name); prev == .None && kind in SPLASH_KINDS && cfg.agent_splash && cfg.animation {
 			r.node.splash, r.node.splash_kind = app.now, kind
 		}
+		if r.state == .Blocked do r.node.splash = 0 // never cover a question
 		if r.state == .Working do t.agent.work_since = app.now
 		seen := focused_win && r.tab == app.cur
 		// Same limit as other notifications: a program flipping OSC 7700 states must not spam the desktop.
@@ -261,7 +262,9 @@ agent_tick :: proc() -> i32 {
 	if cp.loading do return 1
 	if len(cp.typing) > 0 do return 20
 	// A working agent animates its tab icon (an orbiting dot): two steps a second, not every frame.
-	if working && tabbar_visible() {app.redraw = true; return 500}
+	live := cp.term != nil && cp.term.agent.shown == .Working // the panel follows its numbers
+	if working && tabbar_visible() {app.redraw = true; return 250 if live else 500}
+	if live do return 250
 	return 1000 if active > 0 || len(app.ctl_waits) > 0 else -1
 }
 

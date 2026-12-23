@@ -149,3 +149,22 @@ test_codex_gemini_panel :: proc(t: ^testing.T) {
 	title, model := gemini_head("{\"type\":\"user\",\"content\":[{\"text\":\"<session_context>x\"}]}\n{\"type\":\"user\",\"content\":[{\"text\":\"hello\\nworld\"}]}\n{\"type\":\"gemini\",\"model\":\"m\"}")
 	testing.expect(t, title == "hello" && model == "m")
 }
+
+@(test)
+test_live_numbers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	n, ok := live_tokens("text\n✻ Baking… (7s · ↓ 574 tokens · thinking)\n\n❯ ")
+	testing.expect(t, ok && n == 574)
+	n, ok = live_tokens("✢ Baking… (1m 7s · ↓ 1.2k tokens)\n")
+	testing.expect(t, ok && n == 1200)
+	_, ok = live_tokens("  ✻ Baking… (7s · ↓ 574 tokens)\n✻ Baked for 15s\n· Beaming… (0s)\n↓ 3 tokens\n")
+	testing.expect(t, !ok)
+	testing.expect_value(t, commas(1_204_007), "1,204,007")
+	testing.expect_value(t, commas(42), "42")
+	testing.expect_value(t, time_left(3600 * 27), "あと 1日3時間")
+	testing.expect_value(t, time_left(59), "あと 59秒")
+	a, b := Rate_Window{true, 40, 100}, Rate_Window{true, 30, 100}
+	testing.expect_value(t, newer_window(a, b).pct, 40) // a stale repeat
+	b.resets = 200
+	testing.expect_value(t, newer_window(a, b).pct, 30) // a new window
+}

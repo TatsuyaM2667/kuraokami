@@ -4,6 +4,7 @@ package kuraokami
 // sessions). Everything the panel shows comes from files Claude Code already writes:
 //   ~/.claude/projects/<cwd with non-alphanumerics as '-'>/<session>.jsonl   the transcript
 //   ~/.claude/settings.json, <cwd>/.claude/settings(.local).json            model / effortLevel
+// and, while an answer is being written, from the token counter on its screen.
 // Buttons type into the pane like the user would (/model, /effort, /resume ...); nothing else is touched.
 
 import "base:runtime"
@@ -15,18 +16,35 @@ import "core:math"
 import "core:mem/virtual"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:time"
+import "core:unicode/utf8"
 import sdl "vendor:sdl3"
 
 // ---------- launch animation ----------
 
-SPLASH_LEN :: 5.4 // seconds
+// Seconds from the start. The name gets time to be read: complete at NAME + NAME_IN, gone from HELLO on.
+SPLASH_LEN :: 9.2
+SPLASH_WIPE :: 0.9 // the backdrop is there
+SPLASH_LOGO :: 0.8 // the logo starts drawing itself
+SPLASH_LOGO_IN :: 1.7
+SPLASH_SLIDE :: 2.5 // it makes room for the name
+SPLASH_NAME :: 2.8
+SPLASH_NAME_IN :: 1.4
+SPLASH_HELLO :: 6.1 // name out, greeting in
 
 // Phase 0..1 (eased) of a step starting at start and lasting dur.
 @(private = "file")
 ph :: proc(s, start, dur: f32) -> f32 {return ease_out(f64((s - start) / dur))}
+
+// The same, but it starts slowly too: for movements meant to be watched.
+@(private = "file")
+io :: proc(s, start, dur: f32) -> f32 {
+	t := clamp((s - start) / dur, 0, 1)
+	return t * t * (3 - 2 * t)
+}
 
 @(private = "file")
 fade :: proc(c: u32, a: f32) -> [4]u8 {return rgba(c, u8(clamp(a, 0, 1) * 255))}
@@ -98,7 +116,7 @@ OPENCODE_SHADOW := [8][7]u8 {
 	{3 = 6, 4 = 6}, {3 = 6, 4 = 6}, {4 = 7}, {3 = 6, 4 = 6, 5 = 6}, {3 = 7, 4 = 7}, {3 = 6, 4 = 6}, {3 = 6, 4 = 6}, {4 = 7},
 }
 
-// Wipe -> the logo draws itself -> its name appears beside it -> particles -> greeting -> fade.
+// Wipe -> the logo draws itself -> its name is written beside it and stays -> particles -> greeting -> fade.
 draw_splash :: proc(n: ^Node) {
 	kind := n.splash_kind
 	title, accent := "Claude Code", u32(CLAUDE_ORANGE)
@@ -117,47 +135,47 @@ draw_splash :: proc(n: ^Node) {
 	scissor(r.x, r.y, r.w, r.h)
 	defer {flush(list, fonts.atlas); scissor(0, 0, ren.width, ren.height)}
 
-	out := 1 - ph(s, SPLASH_LEN - 0.4, 0.4) // the whole overlay fades at the end
+	out := 1 - io(s, SPLASH_LEN - 0.7, 0.7) // the whole overlay fades at the end
 	// Dark themes get a darker backdrop with bright ink, light themes a whiter one with dark ink.
 	light := light_bg()
 	bg := mix(cfg.bg, 0xFFFFFF if light else 0x000000, 0.35)
 	ink_end := u32(0x000000 if light else 0xFFFFFF)
 	accent_ink := mix(accent, 0x000000, 0.35) if light else accent // readable as text and thin lines
-	if s < 0.45 && kind == .Opencode {
+	if s < SPLASH_WIPE && kind == .Opencode {
 		// Blocks flip in from the left, each a little early or late: peach first, then the backdrop.
 		b := f32(fonts.cell_h) * 2
-		p := s / 0.45 * 1.5
+		p := s / SPLASH_WIPE * 1.5
 		for by, j := y0, 0; by < y1; by, j = by + b, j + 1 {
 			for bx, i := x0, 0; bx < x1; bx, i = bx + b, i + 1 {
 				q := p - (bx - x0) / (x1 - x0) - f32((i * 7 + j * 13) % 10) * 0.03
 				if q > 0 do quad(list, bx, by, min(bx + b, x1), min(by + b, y1), rgba(accent if q < 0.12 else bg))
 			}
 		}
-	} else if s < 0.45 && kind == .Codex {
+	} else if s < SPLASH_WIPE && kind == .Codex {
 		// The backdrop opens up and down from the middle like a screen turning on, between two bright edges.
-		h := ph(s, 0, 0.45) * (y1 - y0) / 2 * 1.1
+		h := io(s, 0, SPLASH_WIPE) * (y1 - y0) / 2 * 1.1
 		e := (y1 - y0) * 0.05
 		quad(list, x0, c.y - h, x1, c.y + h, rgba(bg))
 		quad(list, x0, c.y - h - e, x1, c.y - h, rgba(0xB1A7FF))
 		quad(list, x0, c.y + h, x1, c.y + h + e, rgba(0x3941FF))
-	} else if s < 0.45 && kind == .Gemini {
+	} else if s < SPLASH_WIPE && kind == .Gemini {
 		// An iris in Google's colors opens from the center, the backdrop inside it.
 		half := [2]f32{x1 - x0, y1 - y0} / 2
-		f := s / 0.45 * math.sqrt(half.x * half.x + half.y * half.y) * 1.27 // the inside reaches the corners at the end
+		f := s / SPLASH_WIPE * math.sqrt(half.x * half.x + half.y * half.y) * 1.27 // the inside reaches the corners at the end
 		for k in 0 ..< 72 {
 			d0, d1 := f32(k) * 5, f32(k + 1) * 5
 			rim := rgba(google_color(abs(f32(k) / 36 - 1)))
 			tri(list, c, polar(c, f, d0), polar(c, f, d1), rim)
 			tri(list, c, polar(c, f * 0.8, d0), polar(c, f * 0.8, d1), rgba(bg))
 		}
-	} else if s < 0.45 {
+	} else if s < SPLASH_WIPE {
 		// A colored band leads, the dark backdrop follows: diagonally from the lower left, or straight up.
 		u := [2]f32{0, -1} if kind == .Antigravity else [2]f32{0.7071, -0.7071}
 		v := [2]f32{-u.y, u.x}
 		half := (abs(u.x) * (x1 - x0) + abs(u.y) * (y1 - y0)) / 2 // the rectangle's extent along u
 		wide := (x1 - x0 + y1 - y0) / 2
 		band := half * 0.5
-		f := -half + ph(s, 0, 0.45) * (2 * half + band)
+		f := -half + io(s, 0, SPLASH_WIPE) * (2 * half + band)
 		strip :: proc(list: ^[dynamic]Vertex, c, u, v: [2]f32, p0, p1, l: f32, col: [4]u8) {
 			if p1 <= p0 do return
 			tri(list, c + u * p0 - v * l, c + u * p1 - v * l, c + u * p1 + v * l, col)
@@ -169,6 +187,15 @@ draw_splash :: proc(n: ^Node) {
 		} else do strip(list, c, u, v, f - band, f, wide, rgba(accent))
 	} else do quad(list, x0, y0, x1, y1, fade(bg, out))
 
+	// Dust drifting up behind everything.
+	if da := io(s, SPLASH_WIPE, 1.2) * out; da > 0 do for k in 0 ..< 40 {
+		w, h := x1 - x0, y1 - y0
+		u := math.mod(f32(k) * 0.618, 1)
+		v := math.mod(f32(k) * 0.377 + s * (0.012 + 0.004 * f32(k % 5)), 1)
+		tw := 0.5 + 0.5 * math.sin(s * (0.8 + 0.2 * f32(k % 4)) + f32(k) * 2.1)
+		disc(list, {x0 + u * w, y1 - v * h}, 1 + 0.4 * f32(k % 3), fade(accent_ink, 0.35 * tw * da))
+	}
+
 	// Layout of the logo + title.
 	R := f32(fonts.title_h) * 0.5
 	gap := R * 0.6
@@ -176,50 +203,84 @@ draw_splash :: proc(n: ^Node) {
 	tw := px * (5 * 8 - 1) if kind == .Opencode else face_text_width(fonts.title_face, title)
 	total := 2 * R + gap + tw
 	lx_end := c.x - total / 2 + R
-	lx := c.x + (lx_end - c.x) * ph(s, 1.05, 0.55)
-	gone := 1 - ph(s, 2.1, 0.35) // logo and title fade before the greeting
+	lx := c.x + (lx_end - c.x) * io(s, SPLASH_SLIDE, 0.9)
+	gone := 1 - io(s, SPLASH_HELLO, 0.6) // logo and title fade before the greeting
 
-	// Glow around the logo. The GPU interpolates the alpha, so it keeps its hue even when faint
+	// Glow around the logo, breathing slowly. The GPU interpolates the alpha, so it keeps its hue even when faint
 	// (stacked faint discs round to a pure primary in an 8-bit framebuffer).
-	if s > 0.35 {
-		ga := ph(s, 0.35, 0.5) * (1 - 0.6 * ph(s, 2.1, 0.5)) * out
+	if s > 0.6 {
+		ga := io(s, 0.6, 1.2) * (1 - 0.6 * io(s, SPLASH_HELLO, 0.8)) * out * (0.85 + 0.15 * math.sin(s * 2.2))
 		gr := min(x1 - x0, y1 - y0) * 0.45
 		glow(list, {lx, c.y}, gr, fade(accent, 0.12 * ga))
 		glow(list, {lx, c.y}, gr * 0.55, fade(accent, 0.12 * ga))
 	}
-	if kind == .Claude && s > 0.35 && s < 0.8 do disc(list, {lx, c.y}, 3 * ph(s, 0.35, 0.2) * (1 - ph(s, 0.6, 0.2)) + 0.5, fade(0xFFE8DC, out))
-	// The other logos are strokes, not a bloom: they start earlier and take their time.
-	g := ph(s, 0.6, 0.5) if kind == .Claude else ph(s, 0.4, 0.8)
-	if g > 0 && gone > 0 do splash_mark(list, kind, {lx, c.y}, R, g, gone * out)
+	if kind == .Claude && s > 0.6 && s < 1.4 do disc(list, {lx, c.y}, 4 * io(s, 0.6, 0.4) * (1 - io(s, 1, 0.4)) + 0.5, fade(accent_ink if light else 0xFFE8DC, out))
+	if g := io(s, SPLASH_LOGO, SPLASH_LOGO_IN); g > 0 && gone > 0 do splash_mark(list, kind, {lx, c.y}, R, g, gone * out)
 
-	// Title, revealed letter by letter (the next letter fades in).
-	if s > 1.25 && gone > 0 {
-		shown := clamp((s - 1.25) / 0.55, 0, 1) * f32(len(title))
+	// Title: the letters start one after the other, each in the manner of its agent, and stay to be read
+	// while a band of light passes over them.
+	if s > SPLASH_NAME && gone > 0 {
+		LETTER :: 0.55 // seconds for one letter
 		x := lx + R + gap // follows the logo, so they never overlap
+		x_start := x
 		base := c.y - f32(fonts.title_h) / 2 + f32(fonts.title_ascent)
+		ink := mix(cfg.fg, ink_end, 0.3)
+		cipher := "#%&$@=+*<>?/01"
+		band := x_start - tw * 0.3 + tw * 1.6 * io(s, SPLASH_NAME + SPLASH_NAME_IN + 0.2, 1.3)
+		letter :: proc(s: f32, i, n: int) -> f32 {
+			return clamp((s - SPLASH_NAME - (SPLASH_NAME_IN - LETTER) * f32(i) / f32(max(n - 1, 1))) / LETTER, 0, 1)
+		}
+		shine :: proc(x, band, w: f32) -> f32 {return max(0, 1 - abs(x - band) / w)}
+		// The light that writes the letters.
+		if q := clamp((s - SPLASH_NAME) / (SPLASH_NAME_IN - LETTER / 2), 0, 1); q < 1 {
+			glow(list, {x_start + tw * q, c.y}, R * 1.1, fade(accent, 0.45 * min(q * 8, (1 - q) * 5, 1) * out))
+		}
 		if kind == .Opencode {
-			for letter, i in OPENCODE_PIXELS {
-				a := clamp(shown - f32(i), 0, 1)
-				ink := fade(mix(cfg.fg, bg, 0.45) if i < 4 else mix(cfg.fg, ink_end, 0.3), a * gone * out) // "open" dim, "code" strong
-				for bits, j in letter do for k in 0 ..< 4 {
+			for rows, i in OPENCODE_PIXELS {
+				q := letter(s, i, len(OPENCODE_PIXELS))
+				if q <= 0 do continue
+				for bits, j in rows do for k in 0 ..< 4 {
 					bit := u8(8) >> uint(k)
 					shade := OPENCODE_SHADOW[i][j] & bit != 0
-					if a <= 0 || !shade && bits & bit == 0 do continue
-					qx, qy := x + px * f32(i * 5 + k), c.y + px * (f32(j) - 3.5)
-					quad(list, qx, qy, qx + px, qy + px, fade(cfg.fg, 0.25 * a * gone * out) if shade else ink)
+					if !shade && bits & bit == 0 do continue
+					// Every pixel falls into its place on the grid, a little early or late.
+					pq := clamp(q * 1.6 - f32((i * 5 + j * 3 + k * 7) % 7) * 0.1, 0, 1)
+					qx := x + px * f32(i * 5 + k)
+					qy := c.y + px * (f32(j) - 3.5 - f32(int((1 - ease_out(f64(pq))) * 5)))
+					col := mix(cfg.fg, bg, 0.45) if i < 4 else ink // "open" dim, "code" strong
+					col = mix(mix(col, accent_ink, 1 - pq), accent_ink, 0.8 * shine(qx, band, tw * 0.2))
+					quad(list, qx, qy, qx + px, qy + px, fade(col, (0.25 if shade else 1) * pq * gone * out))
 				}
 			}
 		} else do for ch, i in title {
-			a := clamp(shown - f32(i), 0, 1)
+			q := letter(s, i, len(title))
 			g := face_glyph(fonts.title_face, ch)
-			if a > 0 do glyph_at(list, g, x, base, fade(mix(cfg.fg, ink_end, 0.3), a * gone * out))
+			if q > 0 && ch != ' ' {
+				hot, dy, shown := accent_ink, f32(0), g
+				gx := x
+				#partial switch kind {
+				case .Claude: // etched by the light: glowing, then cooling down
+					if !light do hot = mix(accent, 0xFFF3E0, clamp(1 - q * 2.5, 0, 1))
+				case .Codex: // deciphered
+					if q < 0.75 {
+						shown = face_glyph(fonts.title_face, rune(cipher[(i * 5 + int(s * 16)) % len(cipher)]))
+						gx += (g.adv - shown.adv) / 2
+					}
+				case .Gemini: hot = google_color(f32(i) / f32(len(title) - 1))
+				case .Antigravity: // rises into place
+					hot = google_color(f32(i) / f32(len(title) - 1))
+					dy = (1 - f32(ease_out(f64(q)))) * R * 0.9
+				}
+				col := mix(mix(ink, hot, 1 - q * q), accent_ink, 0.8 * shine(x + g.adv / 2, band, tw * 0.2))
+				glyph_at(list, shown, gx, base + dy, fade(col, min(q * 2.5, 1) * gone * out))
+			}
 			x += g.adv
 		}
 	}
 
 	// As the title goes: streaks fly outward, pixels scatter, or sparks rise.
-	if s > 2.1 && s < 2.8 {
-		q := (s - 2.1) / 0.7
+	if s > SPLASH_HELLO && s < SPLASH_HELLO + 1.3 {
+		q := ph(s, SPLASH_HELLO, 1.3)
 		far := min(x1 - x0, y1 - y0) * 0.6
 		for k in 0 ..< 14 {
 			deg := f32(k) * 25.7 + f32(k * k % 7) * 9
@@ -249,7 +310,7 @@ draw_splash :: proc(n: ^Node) {
 	}
 
 	// Greeting.
-	if a := ph(s, 2.45, 0.45) * out; a > 0 {
+	if a := io(s, SPLASH_HELLO + 0.5, 0.8) * out; a > 0 {
 		greet, name := splash_greeting()
 		open_greet_face()
 		face, asc, h := fonts.greet_face, f32(fonts.greet_ascent), f32(fonts.greet_h)
@@ -324,6 +385,10 @@ Claude_Panel :: struct {
 	typing:         []string, // still to be typed, one piece at typing_at
 	typing_at:      f64,
 	last, sum:      [4]i64, // input, cache read, cache write, output
+	turn_out:       i64, // sum's output when the running request was sent
+	live:           i64, // output tokens of that request so far, as Claude Code shows them on screen
+	next_live:      f64,
+	seen_size:      i64, // of the transcript
 	todos:          [dynamic]Todo,
 	files:          [dynamic]string,
 	set_model:      string, // from settings.json
@@ -404,6 +469,7 @@ agent_panel_tick :: proc() {
 		cp.typing = cp.typing[1:]
 		cp.typing_at = app.now + 0.6
 	}
+	panel_live()
 	if cp.loading && cp.kind != .Opencode {
 		panel_read()
 	} else {
@@ -472,10 +538,61 @@ panel_follow :: proc(path: string) {
 	cp.path = strings.clone(path, al())
 	cp.loading = false
 	cp.offset, cp.last_id, cp.last, cp.sum = 0, "", {}, {}
+	cp.turn_out, cp.live, cp.seen_size = 0, 0, 0
 	cp.status.ctx_size, cp.status.quota = 0, nil
 	clear(&cp.todos)
 	clear(&cp.files)
 }
+
+// While the agent works: four times a second, read the token counter off the screen, and look whether
+// a file has news. The files themselves are read only when they have.
+panel_live :: proc() {
+	if cp.term.agent.shown != .Working || app.now < cp.next_live do return
+	cp.next_live = app.now + 0.25
+	if cp.kind == .Claude {
+		if n, ok := live_tokens(pane_text(cp.term, cp.term.rows)); ok && n != cp.live {
+			cp.live = n
+			app.redraw = true
+		}
+		if id := claude_session_id(); id != "" {
+			at, err := os.modification_time_by_path(fmt.tprintf("%s/%s.json", claude_status_dir(), id))
+			if err == nil && at != cp.status_at do cp.next_check = 0
+		}
+	}
+	if cp.kind == .Claude || cp.kind == .Codex || cp.kind == .Gemini {
+		if fi, err := os.stat(cp.path, context.temp_allocator); err == nil && fi.size != cp.seen_size {
+			cp.seen_size = fi.size
+			cp.next_check = 0
+		}
+	}
+}
+
+// The counter in Claude Code's progress line, "✻ Baking… (7s · ↓ 1.2k tokens · thinking)".
+live_tokens :: proc(screen: string) -> (n: i64, ok: bool) {
+	rest := screen
+	for line in strings.split_lines_iterator(&rest) {
+		r, _ := utf8.decode_rune(line)
+		if !strings.contains_rune("·✢✳✶✻✽*", r) do continue // the same text quoted in an answer is indented
+		i := strings.index(line, "… (")
+		if i < 0 do continue
+		j := strings.index(line[i:], "↓ ")
+		if j < 0 do continue
+		num := line[i + j + len("↓ "):]
+		k := strings.index(num, " tokens")
+		if k <= 0 do continue
+		num = num[:k]
+		mul := 1.0
+		switch num[len(num) - 1] {
+		case 'k': mul, num = 1e3, num[:len(num) - 1]
+		case 'm': mul, num = 1e6, num[:len(num) - 1]
+		}
+		if v, vok := strconv.parse_f64(num); vok && v >= 0 && v < 1e6 do n, ok = i64(v * mul + 0.5), true
+	}
+	return
+}
+
+// Output tokens on screen that the transcript does not have yet.
+live_extra :: proc() -> i64 {return max(0, cp.turn_out + cp.live - cp.sum[3]) if cp.live > 0 else 0}
 
 panel_refresh :: proc() {
 	#partial switch cp.kind {
@@ -557,11 +674,18 @@ panel_read :: proc() {
 }
 
 panel_line :: proc(line: string) {
-	if !strings.contains(line, `"type":"assistant"`) do return // most bytes are tool results: skip them unparsed
+	prompt := strings.contains(line, `"type":"user"`) && !strings.contains(line, `"tool_result"`)
+	if !prompt && !strings.contains(line, `"type":"assistant"`) do return // most bytes are tool results: skip them unparsed
 	v, err := json.parse_string(line, allocator = context.temp_allocator)
 	if err != nil do return
 	o, ok := v.(json.Object)
-	if !ok || jstr(o, "type") != "assistant" do return
+	if !ok do return
+	if jstr(o, "type") == "user" { 	// a new request: the counter on screen starts over
+		for k in ([?]string{"isMeta", "isSidechain", "isCompactSummary"}) do if b, _ := o[k].(json.Boolean); b do return
+		if prompt do cp.turn_out, cp.live = cp.sum[3], 0
+		return
+	}
+	if jstr(o, "type") != "assistant" do return
 	msg, mok := o["message"].(json.Object)
 	if !mok do return
 	if m := jstr(msg, "model"); m != "" && m != "<synthetic>" && m != cp.model do cp.model = strings.clone(m, al())
@@ -676,6 +800,11 @@ pretty_model :: proc(id: string) -> string {
 		}
 	}
 	return strings.to_string(b)
+}
+
+commas :: proc(n: i64) -> string {
+	if n < 1000 do return fmt.tprintf("%d", n)
+	return fmt.tprintf("%s,%03d", commas(n / 1000), n % 1000)
 }
 
 tokens_str :: proc(n: i64) -> string {
@@ -923,19 +1052,26 @@ draw_agent_panel :: proc(w, h: int) {
 			if cp.kind == .Claude do wins = {{"5 時間枠", st.five}, {"週（全モデル）", st.week}, {"利用上限", st.spend}}
 			for wd, i in wins {
 				if !wd.ok do continue
+				left := wd.resets - time.time_to_unix(time.now())
+				over := wd.resets > 0 && left <= 0 // the value is from before the reset
 				pct := fmt.tprintf("%d%%", int(wd.pct + 0.5))
-				if i == 2 && st.limit > 0 do pct = fmt.tprintf("$%.0f / $%.0f", st.used_usd, st.limit)
+				if over do pct = ""
+				else if i == 2 && st.limit > 0 do pct = fmt.tprintf("$%.0f / $%.0f", st.used_usd, st.limit)
 				draw_ui_text(list, x0 + cw * 0.8, y, wd.name, strong)
 				draw_ui_text(list, x1 - cw * 0.8 - ui_text_width(pct), y, pct, strong)
 				y += uh + 4
-				p := f32(clamp(wd.pct / 100, 0, 1))
+				p := f32(clamp(wd.pct / 100, 0, 1)) if !over else 0
 				bw := x1 - x0 - cw * 1.6
 				rounded_rect(list, x0 + cw * 0.8, y, x1 - cw * 0.8, y + 6, 3, fade(cfg.fg, 0.12))
 				bar := mix(0x8FA8FF, accent, p * 1.4) if p < 0.9 else 0xE5534B
 				if p > 0 do rounded_rect(list, x0 + cw * 0.8, y, x0 + cw * 0.8 + max(bw * p, 6), y + 6, 3, fade(bar, 1))
 				y += 10
 				if wd.resets > 0 {
-					draw_ui_text(list, x0 + cw * 0.8, y, fmt.tprintf("リセット %s", reset_time(wd.resets)), fade(cfg.fg, 0.4))
+					draw_ui_text(list, x0 + cw * 0.8, y, "リセット済み（次の応答で更新）" if over else fmt.tprintf("リセット %s", reset_time(wd.resets)), fade(cfg.fg, 0.4))
+					if !over {
+						lt := time_left(left)
+						draw_ui_text(list, x1 - cw * 0.8 - ui_text_width(lt), y, lt, fade(cfg.fg, 0.4))
+					}
 					y += uh + 2
 				}
 				y += 4
@@ -951,10 +1087,10 @@ draw_agent_panel :: proc(w, h: int) {
 			y += uh + 6
 		} else {
 			kv := [4][2]string {
-				{"入力", tokens_str(cp.sum[0])},
-				{"キャッシュ読み込み", tokens_str(cp.sum[1])},
-				{"キャッシュ書き込み", tokens_str(cp.sum[2])},
-				{"出力", tokens_str(cp.sum[3])},
+				{"入力", commas(cp.sum[0])},
+				{"キャッシュ読み込み", commas(cp.sum[1])},
+				{"キャッシュ書き込み", commas(cp.sum[2])},
+				{"出力", commas(cp.sum[3] + live_extra())},
 			}
 			for e, i in kv {
 				if cp.kind == .Antigravity && (i == 1 || i == 2) do continue // only the totals are known
@@ -970,7 +1106,7 @@ draw_agent_panel :: proc(w, h: int) {
 			}
 		}
 		y += 4
-		used := cp.last[0] + cp.last[1] + cp.last[2] + cp.last[3]
+		used := cp.last[0] + cp.last[1] + cp.last[2] + cp.last[3] + live_extra()
 		window := i64(1_000_000) if strings.contains(cp.set_model, "[1m]") || used > 200_000 else 200_000
 		if cp.status.ctx_size > 0 || cp.kind != .Claude do window = cp.status.ctx_size
 		pct := f32(used) / f32(window) if window > 0 else 0
@@ -981,7 +1117,7 @@ draw_agent_panel :: proc(w, h: int) {
 		rounded_rect(list, x0 + cw * 0.8, y, x1 - cw * 0.8, y + 6, 3, fade(cfg.fg, 0.12))
 		if pct > 0 do rounded_rect(list, x0 + cw * 0.8, y, x0 + cw * 0.8 + (x1 - x0 - cw * 1.6) * min(pct, 1), y + 6, 3, fade(mix(0x8FA8FF, accent, min(pct, 1)), 1))
 		y += 12
-		draw_ui_text(list, x0 + cw * 0.8, y, fmt.tprintf("%s / %s", tokens_str(used), tokens_str(window)) if window > 0 else tokens_str(used), strong)
+		draw_ui_text(list, x0 + cw * 0.8, y, fmt.tprintf("%s / %s", commas(used), tokens_str(window)) if window > 0 else commas(used), strong)
 		y += uh + 10
 		rounded_rect(list, x0, card_top, x1, y, 8, card_bg)
 		y += 10
@@ -1264,19 +1400,54 @@ status_install :: proc(home, command, agent: string) -> int {
 }
 
 @(private = "file")
-read_status :: proc() {
-	cp.status = {}
-	if cp.path == "" do return
+// The session of the transcript being followed; "" before the first answer.
+claude_session_id :: proc() -> string {
 	id := strings.trim_suffix(cp.path[strings.last_index_byte(cp.path, '/') + 1:], ".jsonl")
-	if !valid_session_id(id) do return
-	path := fmt.tprintf("%s/%s.json", claude_status_dir(), id)
+	return id if valid_session_id(id) else ""
+}
+
+read_status :: proc() {
+	cp.status, cp.status_at = {}, {}
+	own := fmt.tprintf("%s.json", claude_session_id())
+	path := fmt.tprintf("%s/%s", claude_status_dir(), own)
 	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-	if err != nil || len(data) > 4 << 20 do return
-	cp.status, _ = parse_claude_status(string(data))
-	cp.status_at, _ = os.modification_time_by_path(path)
+	if err == nil && len(data) <= 4 << 20 {
+		cp.status, _ = parse_claude_status(string(data))
+		cp.status_at, _ = os.modification_time_by_path(path)
+	}
+	st := &cp.status
+	has := st.five.ok || st.week.ok || st.spend.ok
+	if st.ctx_pct > 0 && !has do return // an API key: no plan
+	// Plan limits belong to the account: another session may have heard newer ones.
+	fis, _ := os.read_all_directory_by_path(claude_status_dir(), context.temp_allocator)
+	slice.sort_by(fis, proc(a, b: os.File_Info) -> bool {return time.diff(b.modification_time, a.modification_time) > 0})
+	for fi in fis[:min(len(fis), 5)] { 	// newest first
+		if has && time.diff(cp.status_at, fi.modification_time) <= 0 do break
+		if fi.name == own || strings.has_prefix(fi.name, "agy-") || !strings.has_suffix(fi.name, ".json") || fi.size > 4 << 20 do continue
+		text, rerr := os.read_entire_file_from_path(fi.fullpath, context.temp_allocator)
+		if rerr != nil do continue
+		o, _ := parse_claude_status(string(text))
+		if !o.five.ok && !o.week.ok && !o.spend.ok do continue
+		st.five, st.week = newer_window(st.five, o.five), newer_window(st.week, o.week)
+		if o.spend.ok do st.spend, st.used_usd, st.limit = o.spend, o.used_usd, o.limit
+		break
+	}
+}
+
+// b was saved later, but maybe only repeats an old value: within one window usage never goes down.
+newer_window :: proc(a, b: Rate_Window) -> Rate_Window {
+	if !b.ok || a.ok && a.resets == b.resets && a.pct > b.pct do return a
+	return b
 }
 
 // "14:30" today, "12/27 10:00" otherwise.
+time_left :: proc(s: i64) -> string {
+	if s >= 86400 do return fmt.tprintf("あと %d日%d時間", s / 86400, s % 86400 / 3600)
+	if s >= 3600 do return fmt.tprintf("あと %d時間%d分", s / 3600, s % 3600 / 60)
+	if s >= 60 do return fmt.tprintf("あと %d分", s / 60)
+	return fmt.tprintf("あと %d秒", s)
+}
+
 reset_time :: proc(at: i64) -> string {
 	t := libc.time_t(at)
 	tm := libc.localtime(&t)
