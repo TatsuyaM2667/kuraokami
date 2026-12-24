@@ -23,11 +23,11 @@ Odin 製 ・ SDL3 + OpenGL 3.3 + FreeType ・ 何もしていないときは CPU
 | | |
 |---|---|
 | **速い** | 50 MB のテキストを約 0.80 秒で表示。パーサ単体で 1 秒あたり 270〜430 MB |
-| **軽い** | 約 2.4 MB の単一バイナリ。依存は SDL3・FreeType・fontconfig・libc だけ。GC もランタイムもない |
+| **軽い** | 約 2.6 MB の単一バイナリ。依存は SDL3・FreeType・fontconfig・libc だけ。GC もランタイムもない |
 | **省電力** | タイマーもポーリングもなし。何も起きていなければ完全に眠る。アニメーションは動いている間だけ描く |
 | **アニメーション** | カーソルのスライドと残像、フェードする点滅、スムーススクロール、Ghostty 互換のカスタムシェーダー |
 | **日本語** | IME のインライン変換、全角の幅、フォントの自動フォールバック、カラー絵文字、書記素クラスタ |
-| **画像と動画** | Kitty graphics protocol（`mpv --vo=kitty` で動画再生）と Sixel |
+| **画像と動画** | Kitty graphics protocol（アニメーション、`mpv --vo=kitty` で動画再生）と Sixel |
 | **AI エージェント** | Claude Code や Codex などを自動で見つけ、作業中・入力待ち・完了をサイドバーとタブに表示。モデルやトークンは右パネルに |
 | **すぐ快適** | zsh / bash / fish のシェル統合、入力候補、ハイライト、git 対応のプロンプトを内蔵。設定なしで使える |
 
@@ -53,9 +53,24 @@ kuraokami
 yay -S kuraokami-git
 ```
 
-FreeBSD などの手順、macOS / Windows のビルド、ビルドの中身は [インストール](https://kuraokami.pages.dev/#/install) にあります。
+### Windows
 
-> **注意:** 動作を確認しているのは Linux（Wayland / X11）だけです。macOS と Windows は型検査までしか確認していません。
+Odin と Zig があれば、Visual Studio なしで作れます（Git Bash で。Linux や macOS からも作れます）。
+
+```sh
+./build-windows.sh   # build/kuraokami-windows-x64/ の kuraokami.exe を開く
+```
+
+### macOS
+
+```sh
+brew install odin sdl3 freetype zig
+./build.sh && ./install.sh   # ~/Applications/kuraokami.app
+```
+
+どの OS のビルドにも、その OS で使うものだけを入れています。FreeBSD などの手順、OS ごとの違い、ビルドの中身は [インストール](https://kuraokami.pages.dev/#/install) にあります。
+
+> **注意:** 実機で確かめているのは Linux（Wayland / X11）だけです。FreeBSD はエミュレーター、Windows は Wine の上で動かしました。macOS はコンパイルとリンクまでで、まだ動かしていません。
 
 ## 使い方
 
@@ -191,11 +206,11 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib"   # テスト
 
 ## 既知の制限
 
-- macOS と Windows は実機で確かめていません。Windows はデスクトップ通知と Kitty の共有メモリ転送に未対応です。
+- macOS と Windows は実機で確かめていません。
 - 背景のぼかし（`background-blur`）は、Wayland のコンポジタが対応している場合だけ働きます。
 - `keep-running` でウィンドウを閉じても動かし続けられますが、ログアウトとクラッシュでは終わります。
 - 英字だけの語はシェーピングを省くので、`www` のような英字だけの合字は出ません。
-- 起動時の fastfetch は Unix 系だけです。
+- 起動時の fastfetch は Windows 版にはありません。
 
 ## ライセンス
 
@@ -203,6 +218,6 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib"   # テスト
 
 `assets/logos` の AI エージェントのロゴは、それを表すためにだけ使っています。GPL の対象ではなく、各社の商標です（Claude: Anthropic、Codex: OpenAI、Gemini / Antigravity: Google、opencode: opencode）。kuraokami は各社と提携していません。画像は [lobe-icons](https://github.com/lobehub/lobe-icons)（MIT）と [opencode](https://github.com/sst/opencode)（MIT）の SVG から作りました。
 
-使っているライブラリ: [SDL3](https://libsdl.org/)（zlib）、[FreeType](https://freetype.org/)（FTL / GPLv2）、[fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/)（MIT 系）、[kb_text_shape](https://github.com/JimmyLefevre/kb)（zlib）、[Odin の標準ライブラリ](https://odin-lang.org/)（zlib）。
+使っているライブラリ: [SDL3](https://libsdl.org/)（zlib）、[FreeType](https://freetype.org/)（FTL / GPLv2）、[fontconfig](https://www.freedesktop.org/wiki/Software/fontconfig/)（MIT 系、Linux / BSD だけ）、[kb_text_shape](https://github.com/JimmyLefevre/kb)（zlib）、[Odin の標準ライブラリ](https://odin-lang.org/)（zlib）。
 
 組み込みのテーマは [Tokyo Night](https://github.com/folke/tokyonight.nvim)、[Catppuccin](https://github.com/catppuccin/catppuccin)、[Dracula](https://draculatheme.com/)、[Gruvbox](https://github.com/morhetz/gruvbox)、[Nord](https://www.nordtheme.com/)、[Solarized](https://ethanschoonover.com/solarized/) の配色に基づいています。

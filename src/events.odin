@@ -12,8 +12,9 @@ CWD_EVENT_EVERY :: 0.25 // seconds, per pane: OSC 7 in a loop must not start a p
 
 event_argv :: proc(args: ..string) -> []string {
 	out := make([dynamic]string, context.temp_allocator)
+	// On Windows the control pipe is in our own environment (main): there is no `env` program.
 	when ODIN_OS != .Windows do append(&out, "env", fmt.tprintf("KURAOKAMI_SOCKET=%s", app.ctl_path))
-	for w, i in strings.fields(cfg.event_command, context.temp_allocator) do append(&out, expand_home(w) if i == 0 else w)
+	for w, i in command_words(cfg.event_command) do append(&out, expand_home(w) if i == 0 else w)
 	append(&out, ..args)
 	return out[:]
 }

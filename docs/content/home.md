@@ -30,13 +30,13 @@
 | | |
 |---|---|
 | **速い** | 50 MB のテキストを約 0.7〜0.8 秒で処理。描画は PTY の読み取りを止めない設計 |
-| **軽い** | 単一バイナリ約 2.4 MB。直接依存は SDL3・FreeType・fontconfig・libc のみ |
+| **軽い** | 単一バイナリ約 2.6 MB。直接依存は SDL3・FreeType・fontconfig・libc のみ |
 | **静か（省電力）** | 何も起きていないときは完全に眠る。タイマーもポーリングもない |
 | **美しい** | すりガラスの半透明、カーソルの残像、スムーススクロール、カスタムシェーダー |
 | **日本語に強い** | IME のインライン変換、全角幅、書記素クラスタ、フォントの自動フォールバック |
 | **画像・動画** | Kitty graphics protocol と Sixel。fastfetch のロゴに GIF や動画も |
 | **シェルまで面倒を見る** | zsh / bash / fish の統合。履歴からの予測、略語、`j`、プロンプトまで同梱 |
-| **どこでも動く** | Linux / FreeBSD / OpenBSD / NetBSD / macOS / Windows（ConPTY）、OpenGL 3.3 / ES 3.0 |
+| **どこでも動く** | Linux / FreeBSD / macOS / Windows。どの OS でも、その OS で使うものだけを入れて軽く作る |
 
 > [!NOTE]
-> kuraokami はまだ若いプロジェクトです。実機で動作確認できているのは Linux（Wayland / X11）です。他の OS は型チェックとビルドの検証までを行っています。
+> kuraokami はまだ若いプロジェクトです。実機で動作確認できているのは Linux（Wayland / X11）です。他の OS をどこまで確かめたかは [インストール](#/install) にあります。

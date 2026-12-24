@@ -66,8 +66,11 @@ record_stop :: proc(t: ^Term) {
 }
 
 recordings_dir :: proc() -> string {
-	if x := os.get_env("XDG_DATA_HOME", context.temp_allocator); x != "" do return fmt.tprintf("%s/kuraokami/recordings", x)
-	return expand_home("~/.local/share/kuraokami/recordings")
+	when ODIN_OS == .Windows do return fmt.tprintf("%s/recordings", config_dir())
+	else {
+		if x := os.get_env("XDG_DATA_HOME", context.temp_allocator); x != "" do return fmt.tprintf("%s/kuraokami/recordings", x)
+		return expand_home("~/.local/share/kuraokami/recordings")
+	}
 }
 
 toggle_recording :: proc(t: ^Term) {

@@ -15,8 +15,42 @@ Setting :: struct {
 	help:     string,
 }
 
-// Every key that is one line of the config file (not palette, keybind, trigger).
-SETTINGS := [?]Setting {
+// Every key that is one line of the config file (not palette, keybind, trigger) and does something on this
+// system: the ones every system has, then its own.
+SETTINGS: [len(COMMON_SETTINGS) + len(OWN_SETTINGS)]Setting
+
+@(init, private = "file")
+settings_init :: proc "contextless" () {
+	copy(SETTINGS[:], COMMON_SETTINGS[:])
+	copy(SETTINGS[len(COMMON_SETTINGS):], OWN_SETTINGS[:])
+}
+
+when ODIN_OS == .Windows {
+	@(private = "file")
+	OWN_SETTINGS := [0]Setting{}
+} else when ODIN_OS == .Linux {
+	@(private = "file")
+	OWN_SETTINGS := [?]Setting {
+		{"background-blur", "false", "true|false", "透けている背景をぼかす。Linux の Wayland で、コンポジタが対応している場合だけ"},
+		{"startup-fetch", "true", "true|false", "最初のタブで fastfetch を表示"},
+		{"fetch-command", "fastfetch", "", "表示に使うコマンド（引数も可）"},
+		{"fetch-logo", "", "", "fastfetch のロゴ。画像のパスかロゴの名前"},
+		{"fetch-logo-size", "30x14", "", "画像ロゴの大きさ（セル）。幅 4〜200、高さ 2〜100"},
+		{"fetch-logo-animate-seconds", "30", "", "動くロゴの再生秒数。0 で無限"},
+	}
+} else {
+	@(private = "file")
+	OWN_SETTINGS := [?]Setting {
+		{"startup-fetch", "true", "true|false", "最初のタブで fastfetch を表示"},
+		{"fetch-command", "fastfetch", "", "表示に使うコマンド（引数も可）"},
+		{"fetch-logo", "", "", "fastfetch のロゴ。画像のパスかロゴの名前"},
+		{"fetch-logo-size", "30x14", "", "画像ロゴの大きさ（セル）。幅 4〜200、高さ 2〜100"},
+		{"fetch-logo-animate-seconds", "30", "", "動くロゴの再生秒数。0 で無限"},
+	}
+}
+
+@(private = "file")
+COMMON_SETTINGS := [?]Setting {
 	{"font-family", "JetBrains Mono, JetBrainsMono Nerd Font Mono, JetBrainsMono Nerd Font, monospace", "", "文字のフォント。カンマ区切りで、インストールされている最初のもの"},
 	{"font-size", "12", "", "文字の大きさ（ポイント）。4〜200"},
 	{"font-ligatures", "true", "true|false", "合字（-> != など）"},
@@ -33,7 +67,6 @@ SETTINGS := [?]Setting {
 	{"background-image", "", "", "背景に敷く画像のパス（PNG、JPEG など）"},
 	{"background-image-opacity", "0.35", "", "背景画像の濃さ。0〜1"},
 	{"background-image-fit", "cover", "cover|contain|stretch", "cover（全体を覆う）/ contain（全体を収める）/ stretch（引き伸ばす）"},
-	{"background-blur", "false", "true|false", "透けている背景をぼかす。Linux の Wayland で、コンポジタが対応している場合だけ"},
 	{"window-padding", "24", "", "文字のまわりの余白（ピクセル）。0〜200"},
 	{"window-columns", "", "", "起動時のウィンドウの幅（文字数）。1〜1000。未指定なら 960×600 ポイント"},
 	{"window-rows", "", "", "起動時のウィンドウの高さ（行数）。1〜500。タブバーと余白の分は自動で足される。起動時のみ（タイル型 WM では WM の配置が優先）"},
@@ -57,16 +90,12 @@ SETTINGS := [?]Setting {
 	{"ambiguous-width", "narrow", "narrow|wide", "○ ※ → などの曖昧幅の文字を、1 マス（narrow）で表示するか 2 マス（wide）で表示するか"},
 	{"season-effect", "auto", "off|auto|snow|christmas|sakura|fireflies|momiji", "季節の ASCII アニメーション"},
 	{"season-effect-seconds", "30", "", "季節のアニメーションの長さ（秒）。0 で止めない"},
-	{"command", "", "", "起動するシェル。空白で引数を区切る。未指定なら $SHELL（/bin/sh なら zsh を優先）"},
+	{"command", "", "", "起動するシェル。空白で引数を区切る。未指定なら pwsh、なければ powershell" when ODIN_OS == .Windows else "起動するシェル。空白で引数を区切る。未指定なら $SHELL（/bin/sh なら zsh を優先）"},
 	{"working-directory", "home", "", "最初のタブの場所: home / inherit（kuraokami を起動した場所）/ パス"},
 	{"shell-integration", "true", "true|false", "シェル統合を注入（OSC 7 / 133）"},
-	{"shell-preset", "true", "true|false", "zsh / bash の便利設定一式"},
-	{"startup-fetch", "true", "true|false", "最初のタブで fastfetch を表示"},
-	{"fetch-command", "fastfetch", "", "表示に使うコマンド（引数も可）"},
-	{"fetch-logo", "", "", "fastfetch のロゴ。画像のパスかロゴの名前"},
-	{"fetch-logo-size", "30x14", "", "画像ロゴの大きさ（セル）。幅 4〜200、高さ 2〜100"},
-	{"fetch-logo-animate-seconds", "30", "", "動くロゴの再生秒数。0 で無限"},
+	{"shell-preset", "true", "true|false", "bash の便利設定一式" when ODIN_OS == .Windows else "zsh / bash の便利設定一式"},
 	{"restore-session", "false", "true|false", "前回のタブ・分割・ディレクトリを起動時に自動で復元（false でも保存はされ、Ctrl+Shift+Y で戻せる）"},
+	{"save-scrollback", "false", "true|false", "セッションに画面の内容も保存し、復元したペインに表示する。表示されたパスワードやキーもファイルに残る"},
 	{"scrollback-limit", "10000", "", "スクロールバックの行数。0〜1000000"},
 	{"copy-on-select", "true", "true|false", "選択したら PRIMARY 選択（中クリック貼り付け）にコピー"},
 	{"clipboard-write", "allow", "allow|deny", "プログラムからの OSC 52 によるクリップボード書き込みを許す。読み取り（OSC 52 ; ?）は常に拒否"},

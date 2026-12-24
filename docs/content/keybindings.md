@@ -163,6 +163,8 @@ keybind = ctrl+a>b=broadcast_input
 | `hints` `hints_open` `copy_mode` `select_output` `copy_output` | キーボードで選ぶ・コピーする |
 | `new_tab` `close_pane` `split_right` `split_down` | タブ・ペイン |
 | `focus_left` `focus_right` `focus_up` `focus_down` | ペインの移動 |
+| `swap_left` `swap_right` `swap_up` `swap_down` | 隣のペインと場所を入れ替える（既定のキーはない） |
+| `pane_to_tab` `pane_to_tab:N` | ペインを新しいタブへ / N 番目のタブへ移す（既定のキーはない） |
 | `resize_left` `resize_right` `resize_up` `resize_down` `equalize_splits` | 分割の大きさ |
 | `next_tab` `prev_tab` `goto_tab:N` | タブの移動 |
 | `reopen_tab` `rename_tab` `move_tab_left` `move_tab_right` `sort_tabs` `close_other_tabs` `close_tabs_right` | タブの整理 |

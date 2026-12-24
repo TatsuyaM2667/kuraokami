@@ -87,9 +87,8 @@ conemu_command :: proc(t: ^Term, rest: string) -> bool {
 		if p.state == .None do p.percent = 0
 		t.progress = p
 	case 9:
-		if d := strings.trim(arg, "\""); strings.has_prefix(d, "/") {
-			delete(t.cwd)
-			t.cwd = strings.clone(d)
+		if d := strings.trim(arg, "\""); strings.has_prefix(d, "/") || ODIN_OS == .Windows {
+			set_cwd(t, strings.clone(d))
 		}
 	}
 	return true

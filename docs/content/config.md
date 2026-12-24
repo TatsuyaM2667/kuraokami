@@ -54,7 +54,7 @@ keybind = ctrl+shift+t=new_tab
 | `background-image` | — | 背景に敷く画像のパス（PNG、JPEG など） |
 | `background-image-opacity` | `0.35` | 背景画像の濃さ。0〜1 |
 | `background-image-fit` | `cover` | `cover`（全体を覆う）/ `contain`（全体を収める）/ `stretch`（引き伸ばす） |
-| `background-blur` | `false` | 透けている背景をぼかす。Linux の Wayland で、コンポジタが対応している場合だけ（下の注記） |
+| `background-blur` | `false` | 透けている背景をぼかす。Linux だけの項目で、Wayland のコンポジタが対応している場合だけ働く（下の注記） |
 
 > [!NOTE]
 > ぼかしはコンポジタの仕事です。`ext-background-effect-v1` か KWin の `org_kde_kwin_blur` に対応したコンポジタで働き、対応していなければ何も起きません。対応は `wayland-info | grep -i -e background_effect -e kwin_blur` で確かめられます。
@@ -103,12 +103,13 @@ keybind = ctrl+shift+t=new_tab
 | `working-directory` | `home` | 最初のタブの場所: `home` / `inherit`（kuraokami を起動した場所）/ パス。`--working-directory` が優先 |
 | `shell-integration` | `true` | シェル統合を注入（OSC 7 / 133） |
 | `shell-preset` | `true` | zsh / bash の便利設定一式 |
-| `startup-fetch` | `true` | 最初のタブで fastfetch を表示 |
+| `startup-fetch` | `true` | 最初のタブで fastfetch を表示。`startup-fetch` と `fetch-*` は Windows 版にはない |
 | `fetch-command` | `fastfetch` | 表示に使うコマンド（引数も可） |
 | `fetch-logo` | — | [fastfetch とロゴ](#/fastfetch) 参照 |
 | `fetch-logo-size` | `30x14` | 画像ロゴの大きさ（セル）。幅 4〜200、高さ 2〜100 |
 | `fetch-logo-animate-seconds` | `30` | 動くロゴの再生秒数。`0` で無限 |
 | `restore-session` | `false` | 前回のタブ・分割・ディレクトリを起動時に自動で復元（`false` でも保存はされ、`Ctrl+Shift+Y` で戻せる） |
+| `save-scrollback` | `false` | セッションに画面の内容（各ペインの新しい方から 1 万行）も保存し、復元したペインに表示する。**表示されたパスワードやキーもファイルに残る**（[閉じたタブとセッションの復元](#/everyday)） |
 | `follow-container` | `false` | コンテナの中のペインから分割やタブを開くと、同じコンテナに入る（[シェル統合](#/shell)が必要） |
 | `event-command` | — | フォルダの移動とペインの終了のたびに動かすコマンド（[日常の使い方](#/everyday)） |
 

@@ -581,18 +581,24 @@ image_texture :: proc(img: ^Image) -> u32 {
 	return img.tex
 }
 
-draw_images :: proc(t: ^Term, r: Rect, off: int, frac: f32, neg: bool) {
+draw_images :: proc(t: ^Term, r: Rect, off: int, frac: f32, neg: bool, idx: map[u64]int, phs: map[u32][2]f32) {
 	g := &t.gfx
 	top := view_abs_at(t, off, 0)
 	cw, ch := f32(fonts.cell_w), f32(fonts.cell_h)
 	for p in g.placements {
 		if (p.z < 0) != neg do continue
-		y := p.abs_row - top
-		if y + i64(p.rows) <= -1 || y >= i64(t.rows) do continue
+		row, col, virt, found := place_resolve(g, idx, p)
+		if !found do continue
+		y := row - top
+		if virt == 0 && (y + i64(p.rows) <= -1 || y >= i64(t.rows)) do continue
 		img, ok := g.images[p.img]
 		if !ok do continue
-		x0 := f32(r.x) + f32(p.col) * cw
+		x0 := f32(r.x) + f32(col) * cw
 		y0 := f32(r.y) + (f32(y) + frac) * ch
+		if virt != 0 { 	// from the top left placeholder cell of the parent
+			from := phs[virt] or_continue
+			x0, y0 = from.x + f32(col) * cw, from.y + f32(row) * ch
+		}
 		quad(
 			&ren.ov,
 			x0,
@@ -950,9 +956,15 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 	flush(&ren.bg, fonts.atlas)
 	if len(t.gfx.placements) > 0 || len(phs) > 0 { 	// racy peek is fine: only skips taking the lock
 		sync.mutex_lock(&t.mu)
-		draw_images(t, r, off, frac, true)
+		idx := place_index(&t.gfx)
+		from := make(map[u32][2]f32, 0, context.temp_allocator)
+		for d in phs {
+			p := from[d.p.img] or_else {d.x, d.y}
+			from[d.p.img] = {min(p.x, d.x), min(p.y, d.y)}
+		}
+		draw_images(t, r, off, frac, true, idx, from)
 		flush(&ren.fg, fonts.atlas)
-		draw_images(t, r, off, frac, false)
+		draw_images(t, r, off, frac, false, idx, from)
 		draw_placeholders(t, phs[:])
 		sync.mutex_unlock(&t.mu)
 	} else do flush(&ren.fg, fonts.atlas)

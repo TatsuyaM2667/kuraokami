@@ -37,6 +37,7 @@ foreign libc_ {
 	unlink :: proc(path: cstring) -> c.int ---
 	readlink :: proc(path: cstring, buf: [^]u8, n: c.size_t) -> c.ssize_t ---
 	fork :: proc() -> c.int ---
+	sysctl :: proc(name: [^]c.int, n: c.uint, old: rawptr, old_len: ^c.size_t, new: rawptr, new_len: c.size_t) -> c.int --- // BSD
 	waitpid :: proc(pid: c.int, status: ^c.int, options: c.int) -> c.int ---
 }
 
@@ -50,6 +51,7 @@ Pty :: struct {
 }
 
 platform_init :: proc() {
+	when ODIN_OS == .Darwin do darwin_locale()
 	libc.setlocale(.ALL, "") // xkb compose / dead keys need the user's locale
 	posix.signal(.SIGCHLD, auto_cast posix.SIG_IGN) // auto-reap shells and helpers
 }
@@ -129,12 +131,26 @@ pty_close :: proc(t: ^Term) {
 }
 
 // Current directory of the shell (fallback when OSC 7 is not emitted).
-pty_cwd :: proc(t: ^Term) -> string {
+pty_cwd :: proc(t: ^Term) -> string {return process_cwd(t.pty.pid)}
+
+@(private = "file")
+process_cwd :: proc(pid: i32) -> string {
+	if pid <= 0 do return ""
 	when ODIN_OS == .Linux {
 		buf: [4096]u8
-		link := fmt.ctprintf("/proc/%d/cwd", t.pty.pid)
-		n := readlink(link, &buf[0], len(buf))
+		n := readlink(fmt.ctprintf("/proc/%d/cwd", pid), &buf[0], len(buf))
 		if n > 0 do return strings.clone(string(buf[:n]), context.temp_allocator)
+	} else when ODIN_OS == .Darwin {
+		return darwin_cwd(pid)
+	} else when ODIN_OS == .FreeBSD {
+		// sysctl kern.proc.cwd.<pid> gives a struct kinfo_file, whose last field is the path (kf_path).
+		KINFO_FILE_SIZE, KF_PATH :: 1392, 368
+		mib := [4]c.int{1, 14, 42, pid}
+		buf: [KINFO_FILE_SIZE]u8
+		n: c.size_t = size_of(buf)
+		if sysctl(&mib[0], len(mib), &buf[0], &n, nil, 0) == 0 && n > KF_PATH {
+			return strings.clone(string(cstring(&buf[KF_PATH])), context.temp_allocator)
+		}
 	}
 	return ""
 }
@@ -148,12 +164,7 @@ pty_busy :: proc(t: ^Term) -> bool {
 
 // Current directory of the foreground job: after `cd dir && claude` the shell has not reported dir yet.
 pty_job_cwd :: proc(t: ^Term) -> string {
-	when ODIN_OS == .Linux {
-		buf: [4096]u8
-		n := readlink(fmt.ctprintf("/proc/%d/cwd", i32(posix.tcgetpgrp(posix.FD(t.pty.fd)))), &buf[0], len(buf))
-		if n > 0 do return strings.clone(string(buf[:n]), context.temp_allocator)
-	}
-	return ""
+	return process_cwd(i32(posix.tcgetpgrp(posix.FD(t.pty.fd))))
 }
 
 // Fire-and-forget helper process (notify-send, osascript). Arguments go to execvp as argv, never through a
@@ -204,7 +215,7 @@ shm_read :: proc(name: string, size: int) -> ([]u8, bool) {
 	if fd < 0 do return nil, false
 	// Mapping past the end of the object would SIGBUS the whole terminal: trust only its real size.
 	st: posix.stat_t
-	if posix.fstat(fd, &st) != .OK || int(st.st_size) < size || !posix.S_ISREG(st.st_mode) {
+	if posix.fstat(fd, &st) != .OK || int(st.st_size) < size || (ODIN_OS != .Darwin && !posix.S_ISREG(st.st_mode)) { // macOS reports no type
 		close(i32(fd))
 		return nil, false
 	}
@@ -350,7 +361,7 @@ NOTES_INTERACTIVE :: ODIN_OS != .Darwin // notify-send reports clicks, osascript
 
 // shortcut: closing through dbus-send; without it a program cannot take its notification back.
 note_close :: proc(os_id: int) {
-	spawn_detached({"dbus-send", "--session", "--type=method_call", "--dest=org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications.CloseNotification", fmt.tprintf("uint32:%d", os_id)})
+	when NOTES_INTERACTIVE do spawn_detached({"dbus-send", "--session", "--type=method_call", "--dest=org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications.CloseNotification", fmt.tprintf("uint32:%d", os_id)})
 }
 
 @(private = "file")
@@ -483,45 +494,13 @@ attach_running :: proc() -> bool {
 	return false
 }
 
-// `kuraokami ctl ...`: send args to $KURAOKAMI_SOCKET and print the reply.
-ctl_client :: proc(args: []string) -> int {
-	path := os.get_env("KURAOKAMI_SOCKET", context.temp_allocator)
-	if path == "" {
-		fmt.eprintln("kuraokami ctl: KURAOKAMI_SOCKET is not set (run this inside a kuraokami pane)")
-		return 2
-	}
-	reply, ok := ctl_request(path, args)
-	if !ok {
-		fmt.eprintln("kuraokami ctl: cannot connect to", path)
-		return 2
-	}
-	if strings.has_prefix(reply, "error:") {
-		fmt.eprint(reply)
-		return 1
-	}
-	fmt.print(reply)
-	return 0
-}
-
-// `kuraokami agent-state <working|blocked|idle|done|clear> [detail]`: report the state of the agent
-// running in this terminal (OSC 7700). Works from agent hooks: it writes to /dev/tty.
-agent_state_cli :: proc(args: []string) -> int {
-	if len(args) == 0 {
-		fmt.eprintln("usage: kuraokami agent-state <working|blocked|idle|done|clear> [detail]")
-		return 2
-	}
-	detail := strings.join(args[1:], " ", context.temp_allocator)
-	clean, _ := strings.replace_all(detail, "\x07", "", context.temp_allocator)
-	clean, _ = strings.replace_all(clean, "\x1b", "", context.temp_allocator)
-	seq := fmt.tprintf("\x1b]7700;%s;%s\x07", args[0], clean)
+// The terminal we run in, for `kuraokami agent-state`: works from agent hooks, whose stdout is captured.
+tty_write :: proc(seq: string) -> bool {
 	fd := posix.open("/dev/tty", {.WRONLY})
-	if fd < 0 {
-		fmt.eprintln("kuraokami agent-state: no terminal (/dev/tty)")
-		return 1
-	}
+	if fd < 0 do return false
 	defer posix.close(fd)
 	ctl_write(i32(fd), seq)
-	return 0
+	return true
 }
 
 // Child processes must not inherit our descriptors: a shell holding another pane's PTY master or a

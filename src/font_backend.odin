@@ -98,6 +98,7 @@ FT_LOAD_COLOR :: i32(1 << 20)
 FT_LOAD_TARGET_LIGHT :: i32(1 << 16)
 FT_PIXEL_MODE_BGRA :: 7
 FT_FACE_FLAG_SCALABLE :: 1
+FT_FACE_FLAG_SBIX :: 1 << 17 // Apple Color Emoji: pictures in fixed sizes, with empty outlines beside them
 
 @(default_calling_convention = "c")
 foreign ft {
@@ -106,6 +107,7 @@ foreign ft {
 	FT_Done_Face :: proc(face: ^FT_FaceRec) -> c.int ---
 	FT_Set_Pixel_Sizes :: proc(face: ^FT_FaceRec, w, h: u32) -> c.int ---
 	FT_Select_Size :: proc(face: ^FT_FaceRec, idx: c.int) -> c.int ---
+	FT_Get_Postscript_Name :: proc(face: ^FT_FaceRec) -> cstring ---
 	FT_Get_Char_Index :: proc(face: ^FT_FaceRec, cp: c.ulong) -> u32 ---
 	FT_Load_Glyph :: proc(face: ^FT_FaceRec, gid: u32, flags: i32) -> c.int ---
 	FT_Load_Char :: proc(face: ^FT_FaceRec, cp: c.ulong, flags: i32) -> c.int ---
@@ -114,6 +116,8 @@ foreign ft {
 KFace :: struct {
 	ft:       ^FT_FaceRec,
 	path:     string,
+	index:    int, // of the face in a .ttc
+	strike:   int, // of a bitmap font, -1 = outlines
 	// kb_text_shape state, created lazily on the first run that needs shaping
 	kb_data:  []u8,
 	kb_font:  kbts.font,
@@ -131,17 +135,27 @@ kb_allocator: runtime.Allocator
 kf_init :: proc() -> c.int {
 	kb_allocator = runtime.heap_allocator()
 	if FT_Init_FreeType(&ft_lib) != 0 do return 0
-	when ODIN_OS != .Windows do return c.int(FcInit())
+	when ODIN_OS != .Windows && ODIN_OS != .Darwin do return c.int(FcInit())
 	else do return 1
 }
 
 kf_open :: proc(path: cstring, px: c.int) -> rawptr {
 	f: ^FT_FaceRec
-	if FT_New_Face(ft_lib, path, 0, &f) != 0 do return nil
-	if f.face_flags & FT_FACE_FLAG_SCALABLE != 0 do FT_Set_Pixel_Sizes(f, 0, u32(px))
-	else if f.num_fixed_sizes > 0 do FT_Select_Size(f, 0) // bitmap color emoji (e.g. Noto Color Emoji)
+	path, index := path, 0
+	when ODIN_OS == .Darwin do path, index = split_face(path)
+	if FT_New_Face(ft_lib, path, c.long(index), &f) != 0 do return nil
+	strike := -1
+	if f.num_fixed_sizes > 0 && (f.face_flags & FT_FACE_FLAG_SCALABLE == 0 || f.face_flags & FT_FACE_FLAG_SBIX != 0) {
+		// Bitmap color emoji: the smallest picture that is large enough (Noto has one, Apple eight).
+		strike = 0
+		for i in 1 ..< int(f.num_fixed_sizes) {
+			ppem, best := f.available_sizes[i].y_ppem >> 6, f.available_sizes[strike].y_ppem >> 6
+			if (best < c.long(px) && ppem > best) || (ppem >= c.long(px) && ppem < best) do strike = i
+		}
+		FT_Select_Size(f, c.int(strike))
+	} else do FT_Set_Pixel_Sizes(f, 0, u32(px))
 	k := new(KFace)
-	k.ft = f
+	k.ft, k.index, k.strike = f, index, strike
 	k.path = strings.clone(string(path))
 	return k
 }
@@ -199,9 +213,7 @@ kf_render_glyph :: proc(
 	if adv != nil do adv^ = f32(g.advance[0]) / 64
 	color^ = 1 if g.bitmap.pixel_mode == FT_PIXEL_MODE_BGRA else 0
 	scale^ = 1
-	if f.face_flags & FT_FACE_FLAG_SCALABLE == 0 && f.num_fixed_sizes > 0 {
-		scale^ = f32(px) / f32(f.available_sizes[0].y_ppem >> 6)
-	}
+	if k := (^KFace)(p); k.strike >= 0 do scale^ = f32(px) / f32(f.available_sizes[k.strike].y_ppem >> 6)
 	return 1
 }
 
@@ -212,7 +224,7 @@ kb_prepare :: proc(k: ^KFace) -> bool {
 	if err != nil do return false
 	k.kb_data = data
 	af, ad := kbts.AllocatorFromOdinAllocator(&kb_allocator)
-	k.kb_font = kbts.FontFromMemory(data, 0, af, ad)
+	k.kb_font = kbts.FontFromMemory(data, i32(k.index), af, ad)
 	if k.kb_font.Error != .NONE do return false
 	k.kb_ctx = kbts.CreateShapeContext(af, ad)
 	if k.kb_ctx == nil do return false
@@ -280,7 +292,7 @@ kf_shape :: proc(
 
 // ---- font lookup ----
 
-when ODIN_OS != .Windows {
+when ODIN_OS != .Windows && ODIN_OS != .Darwin {
 	foreign import fc "system:fontconfig"
 
 	FcMatchPattern :: 0
@@ -360,59 +372,4 @@ when ODIN_OS != .Windows {
 		out[len(s)] = 0
 		return 1
 	}
-} else {
-	// No fontconfig on Windows: probe well-known files in the system font directory.
-	kf_find :: proc(
-		family: cstring,
-		bold, italic: c.int,
-		cp: u32,
-		out: [^]u8,
-		outlen: c.int,
-		strict := false,
-		mono := true,
-	) -> c.int {
-		dir := os.get_env("WINDIR", context.temp_allocator)
-		if dir == "" do dir = "C:\\Windows"
-		put :: proc(s: string, out: [^]u8, outlen: c.int) -> c.int {
-			if len(s) >= int(outlen) do return 0
-			copy(out[:outlen], s)
-			out[len(s)] = 0
-			return 1
-		}
-		if cp == 0 {
-			fam := string(family)
-			if strings.contains_rune(fam, '.') {
-				path := strings.concatenate({dir, "\\Fonts\\", fam}, context.temp_allocator)
-				if os.exists(path) do return put(path, out, outlen)
-			}
-			mono := [4]string{"consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"}
-			return put(
-				strings.concatenate(
-					{dir, "\\Fonts\\", mono[(1 if bold != 0 else 0) + (2 if italic != 0 else 0)]},
-					context.temp_allocator,
-				),
-				out,
-				outlen,
-			)
-		}
-		fb := [?]string {
-			"seguiemj.ttf",
-			"YuGothM.ttc",
-			"msgothic.ttc",
-			"malgun.ttf",
-			"msyh.ttc",
-			"seguisym.ttf",
-			"segoeui.ttf",
-		}
-		for name, i in fb {
-			if string(family) == "emoji" && i > 0 do break
-			path := strings.concatenate({dir, "\\Fonts\\", name}, context.temp_allocator)
-			f: ^FT_FaceRec
-			if FT_New_Face(ft_lib, strings.clone_to_cstring(path, context.temp_allocator), 0, &f) != 0 do continue
-			ok := FT_Get_Char_Index(f, c.ulong(cp)) != 0
-			FT_Done_Face(f)
-			if ok do return put(path, out, outlen)
-		}
-		return 0
-	}
-}
+} // the others ask their own system: font_find_windows.odin, font_find_darwin.odin

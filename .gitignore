@@ -43,3 +43,7 @@ Thumbs.db
 
 # Wrangler local state
 .wrangler/
+
+# Windows cross build
+/build/
+*.res

@@ -124,3 +124,20 @@ draw_background :: proc(w, h: int) {
 	quad(&ren.bg, at[0], at[1], at[2], at[3], {255, 255, 255, u8(cfg.background_image_opacity * 255)}, 2, uv[0], uv[1], uv[2], uv[3])
 	flush(&ren.bg, tex)
 }
+
+// Box-filter downscale to fit within maxw x maxh (no-op if already small).
+downscale_rgba :: proc(px: []u8, w, h, maxw, maxh: int) -> ([]u8, int, int) {
+	k := max(1, max((w + maxw - 1) / maxw, (h + maxh - 1) / maxh))
+	if k == 1 do return px, w, h
+	nw, nh := w / k, h / k
+	out := make([]u8, nw * nh * 4, context.temp_allocator)
+	for y in 0 ..< nh do for x in 0 ..< nw {
+		sum: [4]int
+		for dy in 0 ..< k do for dx in 0 ..< k {
+			o := ((y * k + dy) * w + (x * k + dx)) * 4
+			for c in 0 ..< 4 do sum[c] += int(px[o + c])
+		}
+		for c in 0 ..< 4 do out[(y * nw + x) * 4 + c] = u8(sum[c] / (k * k))
+	}
+	return out, nw, nh
+}

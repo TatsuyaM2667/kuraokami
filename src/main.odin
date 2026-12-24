@@ -232,12 +232,25 @@ shell_cwd :: proc(t: ^Term) -> string {
 }
 
 in_path :: proc(name: string) -> bool {
-	if strings.contains_rune(name, '/') do return os.exists(name)
-	path := os.get_env("PATH", context.temp_allocator)
-	for dir in strings.split(path, ":" when ODIN_OS != .Windows else ";", context.temp_allocator) {
-		if dir != "" && os.exists(fmt.tprintf("%s/%s", dir, name)) do return true
+	when ODIN_OS == .Windows do return find_program(name) != ""
+	else {
+		if strings.contains_rune(name, '/') do return os.exists(name)
+		path := os.get_env("PATH", context.temp_allocator)
+		for dir in strings.split(path, ":", context.temp_allocator) {
+			if dir != "" && os.exists(fmt.tprintf("%s/%s", dir, name)) do return true
+		}
+		return false
 	}
-	return false
+}
+
+// Words of a command in the config. "C:\Program Files\Git\bin\bash.exe" is one word when it is a file.
+command_words :: proc(cmd: string) -> []string {
+	when ODIN_OS == .Windows do if os.is_file(cmd) {
+		out := make([]string, 1, context.temp_allocator)
+		out[0] = cmd
+		return out
+	}
+	return strings.fields(cmd, context.temp_allocator)
 }
 
 shell_argv :: proc() -> ([]string, [][2]string) {
@@ -247,13 +260,20 @@ shell_argv :: proc() -> ([]string, [][2]string) {
 	when ODIN_OS != .Windows {
 		if shell == "" && in_path("zsh") do shell = "zsh"
 	}
-	if shell == "" do shell = os.get_env("SHELL", context.temp_allocator)
-	when ODIN_OS == .Windows {
-		if shell == "" do shell = "powershell.exe"
+	when ODIN_OS == .Windows { 	// $SHELL there is a Git Bash path (/usr/bin/bash) that Windows cannot start
+		if shell == "" do shell = "pwsh.exe" if in_path("pwsh.exe") else "powershell.exe"
 	} else {
+		if shell == "" do shell = os.get_env("SHELL", context.temp_allocator)
 		if shell == "" do shell = "/bin/sh"
 	}
-	argv, env := integrate(strings.fields(shell, context.temp_allocator))
+	words := command_words(shell)
+	// macOS sets PATH (Homebrew too) in the profile files, which only a login shell reads.
+	when ODIN_OS == .Darwin do if len(words) == 1 && (strings.has_suffix(words[0], "zsh") || strings.has_suffix(words[0], "fish")) {
+		login := make([]string, 2, context.temp_allocator)
+		login[0], login[1] = words[0], "-l"
+		words = login
+	}
+	argv, env := integrate(words)
 	// Built-in greeting: run fastfetch once in the first terminal, then exec the real shell.
 	when ODIN_OS != .Windows {
 		if !app.fetch_done && cfg.startup_fetch && len(app.exec_argv) == 0 {
@@ -284,11 +304,12 @@ shell_argv :: proc() -> ([]string, [][2]string) {
 	return argv, env
 }
 
-new_term :: proc(cwd: string, argv: []string = nil) -> ^Term {
+new_term :: proc(cwd: string, argv: []string = nil, scroll := "") -> ^Term {
 	cols, rows := 80, 24
 	t := new(Term)
 	t.cell_w, t.cell_h = fonts.cell_w, fonts.cell_h
 	term_init(t, cols, rows)
+	if scroll != "" do scroll_feed(t, scroll)
 	args := argv
 	env: [][2]string
 	t.program = argv != nil || (len(app.exec_argv) > 0 && len(app.tabs) == 0)
@@ -585,8 +606,14 @@ update_ime_rect :: proc() {
 
 set_font_size :: proc(pt: f32) {
 	app.font_pt = clamp(pt, 4, 200)
-	fonts_load(int(math.round(app.font_pt * 96.0 / 72.0 * app.density)))
+	fonts_load(int(math.round(app.font_pt * 96.0 / 72.0 * font_scale())))
 	layout()
+}
+
+// Windows counts mouse and window sizes in pixels at any zoom: only the text has to grow with it.
+font_scale :: proc() -> f32 {
+	when ODIN_OS == .Windows do return max(sdl.GetWindowDisplayScale(app.window), 1)
+	else do return app.density
 }
 
 apply_config :: proc() {
@@ -1187,6 +1214,16 @@ run_action :: proc(b: Keybind) {
 		focus_dir({0, -1})
 	case .Focus_Down:
 		focus_dir({0, 1})
+	case .Swap_Left:
+		swap_pane({-1, 0})
+	case .Swap_Right:
+		swap_pane({1, 0})
+	case .Swap_Up:
+		swap_pane({0, -1})
+	case .Swap_Down:
+		swap_pane({0, 1})
+	case .Pane_To_Tab:
+		pane_to_tab(b.arg)
 	case .Next_Tab:
 		switch_tab((app.cur + 1) % len(app.tabs))
 	case .Prev_Tab:
@@ -1290,7 +1327,10 @@ run_action :: proc(b: Keybind) {
 	}
 }
 
-SAMPLE_CONFIG :: `# kuraokami config (hot-reloaded on save)
+SAMPLE_CONFIG :: SAMPLE_1 + (SAMPLE_BLUR when ODIN_OS == .Linux else "") + SAMPLE_2 + (SAMPLE_FETCH when ODIN_OS != .Windows else "") + SAMPLE_3
+
+@(private = "file")
+SAMPLE_1 :: `# kuraokami config (hot-reloaded on save)
 # theme = light:catppuccin-latte,dark:kuraokami   # follow the desktop
 # theme = tokyonight          # tokyonight catppuccin-mocha dracula gruvbox-dark nord solarized-dark
 # font-family = JetBrainsMono Nerd Font Mono
@@ -1308,16 +1348,22 @@ SAMPLE_CONFIG :: `# kuraokami config (hot-reloaded on save)
 # season-effect = auto         # off auto snow christmas sakura fireflies momiji
 # season-effect-seconds = 30   # 0 = never stops
 # background-image = ~/Pictures/x.png
-# background-blur = true       # Wayland: GNOME 51, KDE Plasma
-# inactive-pane-dim = 0.3     # 0 - 0.9: panes without focus
+`
+@(private = "file")
+SAMPLE_BLUR :: "# background-blur = true       # Wayland: GNOME 51, KDE Plasma\n"
+@(private = "file")
+SAMPLE_2 :: `# inactive-pane-dim = 0.3     # 0 - 0.9: panes without focus
 # ambiguous-width = wide      # two cells for characters like ○ and ※
 # dock-position = right        # bottom top left right: pane that stays in every tab (action toggle_dock)
 # follow-container = true      # splits of a pane inside a container open in the same container
 # event-command = ~/bin/on-event   # called with: cwd <pane> <dir> | close <pane> exit|closed|window
 # editor = zed                 # Ctrl+click or hints on "file:line"; default $VISUAL, $EDITOR, or one that is installed
 # keep-running = busy          # closing the window keeps running programs alive: false busy true
-# startup-fetch = true
-# keybind = ctrl+shift+d=split_right
+`
+@(private = "file")
+SAMPLE_FETCH :: "# startup-fetch = true\n"
+@(private = "file")
+SAMPLE_3 :: `# keybind = ctrl+shift+d=split_right
 # keybind = ctrl+a>c=new_tab        two keys one after the other
 # trigger = (?i)error|failed => highlight:#f38ba8
 # trigger = deploy .* done => notify
@@ -1331,6 +1377,10 @@ Focus_Search :: struct {
 }
 
 focus_dir :: proc(dir: [2]int) {
+	if n := pane_beside(dir); n != nil do focus_node(n)
+}
+
+pane_beside :: proc(dir: [2]int) -> ^Node {
 	tab := current_tab()
 	fs := Focus_Search {
 		from = tab.focus.rect,
@@ -1348,7 +1398,7 @@ focus_dir :: proc(dir: [2]int) {
 			dist := along + 2 * abs(d.x * fs.dir.y + d.y * fs.dir.x)
 			if dist < fs.dist {fs.dist = dist; fs.best = n}
 		}, &fs)
-	if fs.best != nil do focus_node(fs.best)
+	return fs.best
 }
 
 // ---------- search ----------
@@ -1696,15 +1746,27 @@ lines_text :: proc(t: ^Term, s: Selection) -> string {
 }
 
 // Links come from untrusted output (OSC 8 / text): only hand safe schemes to the system opener.
+WINDOWS_SAFE_EXT := [?]string{".txt", ".md", ".log", ".csv", ".json", ".toml", ".yaml", ".yml", ".pdf", ".htm", ".html", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".mp3", ".mp4", ".wav", ".webm"}
+
 // file:// is allowed for documents and directories, never for executables or .desktop launchers.
 url_allowed :: proc(u: string) -> bool {
 	lower := strings.to_lower(u, context.temp_allocator)
 	for s in ([?]string{"http://", "https://", "ftp://", "mailto:"}) do if strings.has_prefix(lower, s) do return true
 	if strings.has_prefix(lower, "file://") {
 		p := u[7:]
-		if i := strings.index_byte(p, '/'); i > 0 do p = p[i:] // file://host/path
+		// The link itself is opened, host and all: on Windows a foreign host would get our credentials (SMB).
+		if i := strings.index_byte(p, '/'); i > 0 {
+			when ODIN_OS == .Windows do if !strings.equal_fold(p[:i], "localhost") do return false
+			p = p[i:] // file://host/path
+		}
 		p = percent_decode(p)
 		defer delete(p)
+		// Windows has no executable bit, and far more endings that run code than ones that do not.
+		when ODIN_OS == .Windows {
+			q := p[1:] if len(p) > 0 && p[0] == '/' else p
+			if !local_path(q) do return false
+			return os.is_dir(q) || (os.is_file(q) && has_ext(q, WINDOWS_SAFE_EXT[:]))
+		}
 		if strings.has_suffix(strings.to_lower(p, context.temp_allocator), ".desktop") do return false
 		fi, err := os.stat(p, context.temp_allocator)
 		if err != nil do return false
@@ -2002,6 +2064,11 @@ font_init_ok: c.int // set by the font init thread, read after it is joined
 
 main :: proc() {
 	args := os.args
+	when ODIN_OS == .Windows do if len(args) > 1 {
+		switch args[1] { 	// the list of packaging/windows/console/console.odin
+		case "ctl", "ssh", "agent-state", "claude-status", "agy-status", "--shell", "-h", "--help", "-v", "--version": console_attach()
+		}
+	}
 	// Subcommands that run without a window.
 	if len(args) > 1 && args[1] == "ctl" do os.exit(ctl_client(args[2:]))
 	if len(args) > 1 && args[1] == "ssh" {ssh_cli(args[2:]); return}
@@ -2109,8 +2176,8 @@ main :: proc() {
 	app.tab_prev = -1
 	thread.join(font_init_thread)
 	thread.destroy(font_init_thread)
-	if font_init_ok == 0 {fmt.eprintln("kuraokami: freetype/fontconfig init failed"); os.exit(1)}
-	fonts_load(int(math.round(app.font_pt * 96.0 / 72.0 * app.density)))
+	if font_init_ok == 0 {fmt.eprintln("kuraokami: the font libraries did not start"); os.exit(1)}
+	fonts_load(int(math.round(app.font_pt * 96.0 / 72.0 * font_scale())))
 	ambiguous_width_set(cfg.ambiguous_wide)
 	if e := post_shader_load(cfg.custom_shader); e != "" do show_toast(e)
 	else if len(errs) > 0 do show_toast(fmt.tprintf("config: %s", strings.join(errs, " / ", context.temp_allocator)))
@@ -2121,6 +2188,7 @@ main :: proc() {
 	if !app.quick {
 		p := ctl_socket_path()
 		if ctl_serve(p) do app.ctl_path = strings.clone(p)
+		when ODIN_OS == .Windows do _ = os.set_env("KURAOKAMI_SOCKET", app.ctl_path) // for event-command
 	}
 	// Map at the configured size in cells: the shell's first size query already sees it (no resize after the WM shows the window).
 	if !app.quick && (cfg.window_cols > 0 || cfg.window_rows > 0) {
@@ -2168,7 +2236,8 @@ main :: proc() {
 			}
 		}
 		// Animated fetch logo: wake exactly at its next frame (15 fps), not every vsync.
-		if lms := logo_anim_tick(); lms >= 0 do timeout = lms if timeout < 0 else min(timeout, lms)
+		when ODIN_OS != .Windows do if lms := logo_anim_tick(); lms >= 0 do timeout = lms if timeout < 0 else min(timeout, lms)
+		if ims := image_anim_tick(); ims >= 0 do timeout = ims if timeout < 0 else min(timeout, ims)
 		if sms := season_tick(); sms >= 0 do timeout = sms if timeout < 0 else min(timeout, sms)
 		// Running agents: re-check once a second (working -> idle needs time to pass). No agents, no wakeups.
 		if ams := agent_tick(); ams >= 0 do timeout = ams if timeout < 0 else min(timeout, ams)
@@ -2280,8 +2349,10 @@ shell_mode: bool
 
 run_shell_mode :: proc() {
 	// Other terminals may not show images: keep only text logos.
-	v := expand_home(strings.trim_space(cfg.fetch_logo))
-	if strings.contains_rune(v, '/') && !has_ext(v, TEXT_EXT[:]) do cfg.fetch_logo = ""
+	when ODIN_OS != .Windows {
+		v := expand_home(strings.trim_space(cfg.fetch_logo))
+		if strings.contains_rune(v, '/') && !has_ext(v, TEXT_EXT[:]) do cfg.fetch_logo = ""
+	}
 	if app.cli_cwd != "" do _ = os.set_working_directory(start_dir())
 	argv, env := shell_argv()
 	exec_shell(argv, env)

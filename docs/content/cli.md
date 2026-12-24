@@ -157,14 +157,16 @@ Linux（river、Wayland、Ryzen 7 7735HS）で 1 回ずつ計測した内訳で�
 
 ## ファイルの置き場所
 
-| 用途 | Linux / BSD |
+| 用途 | Linux / BSD / macOS |
 |---|---|
 | 設定 | `$XDG_CONFIG_HOME/kuraokami/config`（既定 `~/.config/kuraokami/config`） |
 | 自作テーマ | `~/.config/kuraokami/themes/<名前>` |
-| セッション（`restore-session`） | `$XDG_STATE_HOME/kuraokami/session`（既定 `~/.local/state/…`） |
+| セッション（`restore-session`、`save-scrollback`） | `$XDG_STATE_HOME/kuraokami/session`（既定 `~/.local/state/…`） |
 | ロゴ画像のキャッシュ | `$XDG_CACHE_HOME/kuraokami/`（既定 `~/.cache/kuraokami/`） |
 | zsh の補完キャッシュ | `~/.cache/kuraokami/zcompdump`、`zcompcache` |
 | `j` の訪問記録 | `$XDG_DATA_HOME/kuraokami/dirs`（既定 `~/.local/share/kuraokami/dirs`） |
 | シェル統合スクリプト | 起動時に `~/.local/share/kuraokami/shell/` などへ展開 |
 | 制御ソケット | `$XDG_RUNTIME_DIR/kuraokami-<pid>.sock` |
 | クイックターミナルのソケット | `$XDG_RUNTIME_DIR/kuraokami-quick.sock` |
+
+Windows では、設定・テーマ・セッション・キャッシュ・シェル統合・録画のすべてを `%APPDATA%\kuraokami\` の下に置きます。ソケットの代わりに名前付きパイプ（`\\.\pipe\kuraokami-…`）を使います。

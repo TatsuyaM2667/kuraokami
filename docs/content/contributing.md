@@ -37,7 +37,7 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCAT
 | `src/cell_alloc.odin` `scrollback_pack.odin` | 行のメモリ、スクロールバックの圧縮 | [性能](#/performance) |
 | `src/config.odin` | 設定パーサ、テーマ | [設定リファレンス](#/config) |
 | `src/width.odin` | 文字幅の表 | [Unicode と文字幅](#/unicode) |
-| `src/platform_*.odin` | PTY、ソケット（OS ごと） | |
+| `src/platform_*.odin` `font_find_*.odin` | PTY、ソケット、フォント探し（OS ごと） | [インストール](#/install) |
 | `src/term_test.odin` `features_test.odin` `fuzz_test.odin` | テスト、ファジング | |
 
 ## 変更の作法
@@ -47,7 +47,9 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCAT
 - **入力は信用しない**: エスケープシーケンスの引数・長さには上限を付ける（[セキュリティモデル](#/security)）
 - **省電力**: 新しいアニメーションやタイマーは、動いていないときに起床しないこと
 - **コメントは「なぜ」だけ**: 何をしているかはコードで分かるように書く
-- Windows でも型チェックが通ること: `odin check src -target:windows_amd64`
+- 他の OS でも型チェックが通ること: `odin check src -target:windows_amd64`（`darwin_arm64`、`freebsd_amd64` も）
+- **その OS で使うものだけを入れる**: OS の違いは実行時の分岐ではなく `when ODIN_OS == …` かファイル名（`_windows.odin` など）で分け、他の OS のコード・文字列・設定項目を残さない
+- Windows のテストは `./build-windows.sh test` で `build/windows/tests.exe` を作り、Windows か Wine で動かす
 
 ## 詳解: テストと計測の方法論
 

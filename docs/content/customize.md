@@ -20,7 +20,7 @@
 
 | OS | 場所 |
 |---|---|
-| Linux / BSD | `$XDG_CONFIG_HOME/kuraokami/config`（未設定なら `~/.config/kuraokami/config`） |
+| Linux / BSD / macOS | `$XDG_CONFIG_HOME/kuraokami/config`（未設定なら `~/.config/kuraokami/config`） |
 | Windows | `%APPDATA%\kuraokami\config` |
 
 `Ctrl+Shift+,` で開けます（`open_config`）。ファイルがなければ、全項目をコメントで説明した雛形が作られます。

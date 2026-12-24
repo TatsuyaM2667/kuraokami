@@ -209,16 +209,23 @@ UI:      イベントを受ける → store(pending, false) → … → lock(mu)
 | `term.odin` | パーサ、画面モデル、スクロール、リフロー、OSC |
 | `render.odin` | OpenGL 描画、グリフアトラス、シェーダー |
 | `font_backend.odin` | FreeType・fontconfig・kb_text_shape のバインディング |
+| `font_find_windows.odin` / `font_find_darwin.odin` | フォント探し（レジストリ / CoreText。fontconfig の代わり） |
 | `keys.odin` | キーバインド、キーのエンコード（xterm・Kitty） |
 | `graphics.odin` | Kitty graphics、Sixel |
+| `image_anim.odin` | Kitty graphics のアニメーション、相対配置、機能の問い合わせ |
 | `width.odin` | 文字幅の表 |
 | `agent.odin` | AI エージェントの検出・サイドバー・`ctl` |
 | `tabbar.odin` / `palette.odin` | タブバー / コマンドパレット |
 | `config.odin` | 設定の読み込み、テーマ |
 | `shell_integration.odin` | シェル統合スクリプトの展開と注入 |
-| `fetch_logo.odin` | fastfetch のロゴ |
+| `fetch_logo.odin` | fastfetch のロゴ（Windows 以外） |
 | `session.odin` | セッションの保存・復元 |
-| `platform_unix.odin` / `platform_windows.odin` | PTY（forkpty / ConPTY）、ソケット、通知 |
+| `scrollback_save.odin` | 画面の内容の保存と復元（`save-scrollback`） |
+| `pane_move.odin` | ペインの入れ替えと、タブへの移動 |
+| `xtgettcap.odin` | 端末の機能の問い合わせ（XTGETTCAP）への応答 |
+| `platform_unix.odin` / `platform_windows.odin` | PTY（forkpty / ConPTY）、ソケットと名前付きパイプ、通知 |
+| `platform_darwin.odin` | macOS だけの処理（作業フォルダ、言語） |
+| `cli.odin` | `kuraokami ctl` と `agent-state` の、シェル側の処理 |
 | `pty_queue.odin` | 書き込みキューと writer スレッド |
 | `watch_linux.odin` / `watch_other.odin` | 設定ファイルの監視 |
 | `png_write.odin` | PNG の書き出し（ロゴのキャッシュ用） |

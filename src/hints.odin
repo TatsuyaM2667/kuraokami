@@ -115,6 +115,11 @@ split_location :: proc(rs: []rune) -> (name, line, col, total: int) {
 // Absolute name of an existing file or directory, tried in each directory; git's a/ and b/ prefixes count.
 resolve_path :: proc(p: string, dirs: []string) -> string {
 	if p == "" || p == "." || p == ".." || p == "/" do return ""
+	when ODIN_OS == .Windows { 	// "//host/share" on the screen must not make us connect to that host
+		if p[0] == '/' || p[0] == '\\' do return ""
+		if local_path(p) do return strings.clone(p, context.temp_allocator) if os.exists(p) else ""
+		if strings.contains_rune(p, ':') do return ""
+	}
 	if strings.has_prefix(p, "~/") || p[0] == '/' {
 		full := expand_home(p)
 		return strings.clone(full, context.temp_allocator) if os.exists(full) else ""
@@ -123,6 +128,7 @@ resolve_path :: proc(p: string, dirs: []string) -> string {
 		for q in ([2]string{p, p[2:] if strings.has_prefix(p, "a/") || strings.has_prefix(p, "b/") else ""}) {
 			if q == "" do continue
 			full, _ := filepath.join({d, q}, context.temp_allocator)
+			when ODIN_OS == .Windows do full, _ = strings.replace_all(full, "\\", "/", context.temp_allocator)
 			if os.exists(full) do return full
 		}
 	}
@@ -398,7 +404,7 @@ hint_run :: proc(t: ^Term, h: Hint, op: Hint_Op) {
 			if url_allowed(h.text) do _ = sdl.OpenURL(strings.clone_to_cstring(h.text, context.temp_allocator))
 			else do show_toast(fmt.tprintf("このリンクは開きません: %s", h.text))
 		case h.file != "":
-			if os.is_dir(h.file) do _ = sdl.OpenURL(fmt.ctprintf("file://%s", h.file))
+			if os.is_dir(h.file) do _ = sdl.OpenURL(fmt.ctprintf("file://%s%s", "/" when ODIN_OS == .Windows else "", h.file))
 			else do open_in_editor(h.file, h.line, h.col)
 		case h.kind == .Path:
 			show_toast(fmt.tprintf("ファイルが見つかりません: %s", h.text))
@@ -474,16 +480,25 @@ draw_hints :: proc(t: ^Term, x0, y0: f32, top: i64, frac: f32) {
 
 // ---------- editor ----------
 
-GUI_EDITORS := [?]string{"zed", "zeditor", "dev.zed.Zed", "code", "codium", "code-insiders", "cursor", "windsurf", "subl", "gvim", "kate", "gedit"}
-AUTO_EDITORS := [?]string{"zed", "zeditor", "dev.zed.Zed", "code", "codium", "nvim", "vim", "hx", "micro", "nano", "vi", "notepad"}
+when ODIN_OS == .Windows {
+	GUI_EDITORS := [?]string{"zed", "code", "codium", "code-insiders", "cursor", "windsurf", "subl", "gvim", "notepad"}
+	AUTO_EDITORS := [?]string{"zed", "code", "codium", "nvim", "vim", "hx", "micro", "notepad"}
+} else when ODIN_OS == .Darwin {
+	GUI_EDITORS := [?]string{"zed", "code", "codium", "code-insiders", "cursor", "windsurf", "subl", "mate", "bbedit"}
+	AUTO_EDITORS := [?]string{"zed", "code", "codium", "nvim", "vim", "hx", "micro", "nano", "vi"}
+} else {
+	GUI_EDITORS := [?]string{"zed", "zeditor", "dev.zed.Zed", "code", "codium", "code-insiders", "cursor", "windsurf", "subl", "gvim", "kate", "gedit"}
+	AUTO_EDITORS := [?]string{"zed", "zeditor", "dev.zed.Zed", "code", "codium", "nvim", "vim", "hx", "micro", "nano", "vi"}
+}
 
 // Command line that opens a file at a line. `spec` is the editor setting: a program, or a command with
 // {file}, {line} and {col}. Every part stays one argument: names never go through a shell.
 editor_argv :: proc(spec, file: string, line, col: int) -> (argv: []string, gui: bool) {
 	out := make([dynamic]string, context.temp_allocator)
-	parts := strings.fields(spec, context.temp_allocator)
+	parts := command_words(spec)
 	if len(parts) == 0 do return nil, false
 	base := filepath.base(parts[0])
+	when ODIN_OS == .Windows do base = strings.trim_suffix(strings.trim_suffix(base, ".exe"), ".cmd")
 	for g in GUI_EDITORS do if base == g do gui = true
 	if strings.contains(spec, "{file}") {
 		for p in parts {
@@ -498,6 +513,10 @@ editor_argv :: proc(spec, file: string, line, col: int) -> (argv: []string, gui:
 	at := file
 	if line > 0 do at = fmt.tprintf("%s:%d", file, line)
 	if line > 0 && col > 0 do at = fmt.tprintf("%s:%d:%d", file, line, col)
+	when ODIN_OS == .Windows do if base == "notepad" { 	// has no way to name a line
+		append(&out, file)
+		return out[:], gui
+	}
 	switch base {
 	case "zed", "zeditor", "dev.zed.Zed", "subl", "hx", "helix":
 		append(&out, at)
@@ -505,8 +524,6 @@ editor_argv :: proc(spec, file: string, line, col: int) -> (argv: []string, gui:
 		append(&out, "-g", at)
 	case "kate":
 		if line > 0 do append(&out, "-l", fmt.tprint(line))
-		append(&out, file)
-	case "notepad":
 		append(&out, file)
 	case: 	// vi, vim, nvim, gvim, nano, emacs, kak, micro
 		if line > 0 do append(&out, fmt.tprintf("+%d", line))

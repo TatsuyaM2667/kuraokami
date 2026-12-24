@@ -2,6 +2,7 @@ package kuraokami
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -60,6 +61,7 @@ Config :: struct {
 	paste_protection:   bool,
 	notify_after:       f64, // seconds; 0 = off
 	restore_session:    bool,
+	save_scrollback:    bool,
 	quick_autohide:     bool,
 	click_to_move:      bool,
 	renderer:           string, // "" auto | "gles"
@@ -164,13 +166,16 @@ config_defaults :: proc() {
 		ui_font_scale      = 0.9,
 		fetch_logo_size    = {30, 14},
 		fetch_logo_seconds = 30,
-		fetch_command      = "fastfetch",
+		fetch_command      = "fastfetch" when ODIN_OS != .Windows else "",
 	}
 	binds_defaults()
 }
 
 home_dir :: proc() -> string {
-	when ODIN_OS == .Windows do return os.get_env("USERPROFILE", context.temp_allocator)
+	when ODIN_OS == .Windows { 	// "/" as everywhere else in the program
+		home, _ := strings.replace_all(os.get_env("USERPROFILE", context.temp_allocator), "\\", "/", context.temp_allocator)
+		return home
+	}
 	else do return os.get_env("HOME", context.temp_allocator)
 }
 
@@ -181,6 +186,34 @@ config_dir :: proc() -> string {
 		if x := os.get_env("XDG_CONFIG_HOME", context.temp_allocator); x != "" do return fmt.tprintf("%s/kuraokami", x)
 		return fmt.tprintf("%s/.config/kuraokami", home_dir())
 	}
+}
+
+cache_dir :: proc() -> string {
+	when ODIN_OS == .Windows do return fmt.tprintf("%s/cache", config_dir())
+	else {
+		if x := os.get_env("XDG_CACHE_HOME", context.temp_allocator); x != "" do return fmt.tprintf("%s/kuraokami", x)
+		return fmt.tprintf("%s/.cache/kuraokami", home_dir())
+	}
+}
+
+expand_home :: proc(p: string) -> string {
+	if strings.has_prefix(p, "~/") do return fmt.tprintf("%s/%s", home_dir(), p[2:])
+	return p
+}
+
+// One argument in the shell of a pane.
+shell_quote :: proc(s: string) -> string {
+	when ODIN_OS == .Windows do return fmt.tprintf("\"%s\"", s) // cmd, PowerShell and bash; no file name has a quote in it
+	else {
+		q, _ := strings.replace_all(s, "'", `'\''`, context.temp_allocator)
+		return fmt.tprintf("'%s'", q)
+	}
+}
+
+has_ext :: proc(p: string, list: []string) -> bool {
+	e := strings.to_lower(filepath.ext(p), context.temp_allocator)
+	for x in list do if e == x do return true
+	return false
 }
 
 config_path :: proc() -> string {return fmt.tprintf("%s/config", config_dir())}
@@ -249,7 +282,7 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			bad = true
 			for name, f in BG_FITS do if name == v do cfg.background_fit, bad = f, false
 		case "background-blur":
-			cfg.background_blur = parse_bool(v)
+			when ODIN_OS == .Linux do cfg.background_blur = parse_bool(v) // a config may be shared between machines
 		case "scrollbar":
 			cfg.scrollbar = parse_bool(v)
 		case "command-marks":
@@ -347,8 +380,6 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 		case "season-effect-seconds":
 			if f, ok := strconv.parse_f64(v); ok && f >= 0 do cfg.season_seconds = f
 			else do bad = true
-		case "startup-fetch":
-			cfg.startup_fetch = parse_bool(v)
 		case "shell-integration":
 			cfg.shell_integration = parse_bool(v)
 		case "shell-preset":
@@ -359,6 +390,8 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			cfg.paste_protection = parse_bool(v)
 		case "restore-session":
 			cfg.restore_session = parse_bool(v)
+		case "save-scrollback":
+			cfg.save_scrollback = parse_bool(v)
 		case "quick-terminal-autohide":
 			cfg.quick_autohide = parse_bool(v)
 		case "cursor-click-to-move":
@@ -386,28 +419,11 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			if v == "auto" || v == "gl" do cfg.renderer = ""
 			else if v == "gles" do cfg.renderer = "gles"
 			else do bad = true
-		case "fetch-logo":
-			cfg.fetch_logo = strings.clone(v)
-		case "fetch-logo-size":
-			bad = true
-			if x := strings.index_any(v, "xX*"); x > 0 {
-				w, ok1 := strconv.parse_int(strings.trim_space(v[:x]))
-				h, ok2 := strconv.parse_int(strings.trim_space(v[x + 1:]))
-				if ok1 &&
-				   ok2 &&
-				   w >= 4 &&
-				   h >= 2 &&
-				   w <= 200 &&
-				   h <= 100 {cfg.fetch_logo_size = {w, h}; bad = false}
-			}
-		case "fetch-logo-animate-seconds":
-			if f, ok := strconv.parse_f64(v); ok && f >= 0 do cfg.fetch_logo_seconds = f
-			else do bad = true
 		case "notify-on-command-finish-after":
 			if f, ok := strconv.parse_f64(v); ok && f >= 0 do cfg.notify_after = f
 			else do bad = true
-		case "fetch-command":
-			cfg.fetch_command = strings.clone(v)
+		case "startup-fetch", "fetch-command", "fetch-logo", "fetch-logo-size", "fetch-logo-animate-seconds":
+			when ODIN_OS != .Windows do bad = fetch_setting(k, v)
 		case "keybind":
 			if v == "clear" do clear(&cfg.binds)
 			else if !bind_add(v) do bad = true

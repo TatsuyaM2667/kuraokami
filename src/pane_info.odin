@@ -188,8 +188,8 @@ worktree_open :: proc(name: string, agent := "") -> (^Term, string) {
 	t := new_term(root)
 	if t == nil do return nil, "シェルを起動できませんでした"
 	path := fmt.tprintf("%s-worktrees/%s", root, branch)
-	if os.exists(path) do pty_write(t, transmute([]u8)fmt.tprintf("cd %s && %s\r", shell_quote(path), cmd)) // made earlier
-	else do pty_write(t, transmute([]u8)fmt.tprintf("git worktree add -b %s %s && cd %s && %s\r", shell_quote(branch), shell_quote(path), shell_quote(path), cmd))
+	if os.exists(path) do pty_write(t, transmute([]u8)fmt.tprintf("cd %s" + THEN + "%s\r", shell_quote(path), cmd)) // made earlier
+	else do pty_write(t, transmute([]u8)fmt.tprintf("git worktree add -b %s %s" + THEN + "cd %s" + THEN + "%s\r", shell_quote(branch), shell_quote(path), shell_quote(path), cmd))
 	add_tab(t)
 	return t, ""
 }
@@ -200,3 +200,6 @@ worktree_agent :: proc() -> string {
 	for a in strings.split(cfg.agent_commands, ",", context.temp_allocator) do if n := strings.trim_space(a); n != "" && in_path(n) do return n
 	return ""
 }
+
+// Between two commands typed into a shell: Windows PowerShell has no &&.
+THEN :: "\r" when ODIN_OS == .Windows else " && "

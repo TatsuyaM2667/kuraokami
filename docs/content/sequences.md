@@ -196,7 +196,7 @@ CSI  [前置文字 ? > = <]  パラメータ（数字 ; :）  [中間文字 空�
 | シーケンス | 内容 |
 |---|---|
 | `DCS P1 ; P2 ; P3 q … ST` | Sixel 画像 |
-| `DCS + q … ST` | XTGETTCAP（terminfo の問い合わせ）。未対応として応答 |
+| `DCS + q 名前 ; … ST` | XTGETTCAP（端末の機能の問い合わせ。名前は 16 進）。名前ごとに `DCS 1 + r 名前=値 ST`、知らない名前には `DCS 0 + r 名前 ST` を返す。`TN` `Co` `RGB` `Tc` `setrgbf` `setrgbb` `Su` `Smulx` `Setulc` `smxx` `Ss` `Se` `Cs` `Cr` `Ms` `Sync` など。SSH 先の Neovim などが、色や下線の種類を知るのに使う |
 | `DCS $ q … ST` | DECRQSS（設定の問い合わせ）。未対応として応答 |
 | `APC G … ST` | Kitty graphics プロトコル。[Kitty graphics と Sixel](#/graphics-protocol) |
 

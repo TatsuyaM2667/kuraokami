@@ -1,5 +1,6 @@
 package kuraokami
 
+import "base:runtime"
 import "core:fmt"
 import "core:c"
 import "core:sync"
@@ -34,6 +35,11 @@ mk :: proc(cols, rows: int) -> ^Term {
 }
 
 feed :: proc(t: ^Term, s: string) {term_feed(t, transmute([]u8)s)}
+
+@(init) // the tests run side by side: none may count on what another one has set
+test_config_defaults :: proc "contextless" () {
+	cfg.agent_commands = "claude, opencode, agy, codex, gemini"
+}
 
 @(test)
 test_basic :: proc(tt: ^testing.T) {
@@ -233,6 +239,8 @@ test_kitty_keyboard :: proc(tt: ^testing.T) {
 
 @(test)
 test_keybinds :: proc(tt: ^testing.T) {
+	old := cfg
+	defer cfg = old
 	config_defaults()
 	b, ok := find_bind(sdl.K_T, sdl.KMOD_LCTRL | sdl.KMOD_LSHIFT)
 	testing.expect(tt, ok && b.action == .New_Tab)
@@ -252,10 +260,11 @@ test_keybinds :: proc(tt: ^testing.T) {
 	testing.expect(tt, !ok)
 	testing.expect(tt, !bind_add("ctrl+nosuchkey=copy"))
 	testing.expect(tt, !bind_add("ctrl+a=nosuchaction"))
+	context.allocator = runtime.heap_allocator() // a test running beside this one may still read these strings
 	errs := make([dynamic]string, context.temp_allocator)
-	config_apply_text("theme = dracula\nbackground = #000001 # navy\nbackground-blur = true    # 日本語\nbogus = 1\nfont-size = x", &errs)
+	config_apply_text("theme = dracula\nbackground = #000001 # navy\nrestore-session = true    # 日本語\nbogus = 1\nfont-size = x", &errs)
 	testing.expect_value(tt, cfg.bg, u32(1))
-	testing.expect(tt, cfg.background_blur)
+	testing.expect(tt, cfg.restore_session)
 	testing.expect_value(tt, cfg.palette[1], u32(0xff5555))
 	testing.expect_value(tt, len(errs), 2)
 	triggers_checks(tt)
@@ -293,7 +302,7 @@ test_shell_integration :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, len(argv), 1)
 	found := false
 	for e in env do if e[0] == "ZDOTDIR" do found = true
-	testing.expect(tt, found)
+	testing.expect_value(tt, found, ODIN_OS != .Windows) // the Windows build leaves zsh and fish out
 	argv, env = integrate({"/bin/bash"})
 	testing.expect_value(tt, len(argv), 3)
 	testing.expect_value(tt, argv[1], "--rcfile")
@@ -402,8 +411,10 @@ test_security_urls :: proc(tt: ^testing.T) {
 	testing.expect(tt, url_allowed("mailto:a@b.c"))
 	testing.expect(tt, !url_allowed("javascript:alert(1)"))
 	testing.expect(tt, !url_allowed("ssh://host"))
-	testing.expect(tt, url_allowed("file:///tmp"))
-	testing.expect(tt, !url_allowed("file:///usr/bin/sh"))      // executable
+	when ODIN_OS != .Windows { 	// Windows: test_windows_paths
+		testing.expect(tt, url_allowed("file:///tmp"))
+		testing.expect(tt, !url_allowed("file:///usr/bin/sh")) // executable
+	}
 	testing.expect(tt, !url_allowed("file:///x/evil.desktop"))  // launcher
 }
 
@@ -448,7 +459,7 @@ test_fish_integration_env :: proc(tt: ^testing.T) {
 	_, env := integrate({"/usr/bin/fish"})
 	found := false
 	for e in env do if e[0] == "XDG_DATA_DIRS" && strings.contains(e[1], "/xdg:") do found = true
-	testing.expect(tt, found)
+	testing.expect_value(tt, found, ODIN_OS != .Windows)
 }
 
 @(test)
@@ -482,7 +493,6 @@ test_reflow_keeps_image_anchor :: proc(tt: ^testing.T) {
 
 @(test)
 test_agent_detection :: proc(tt: ^testing.T) {
-	if cfg.agent_commands == "" do cfg.agent_commands = "claude, opencode, agy, codex, gemini"
 	testing.expect_value(tt, agent_name_of("claude"), "claude")
 	testing.expect_value(tt, agent_name_of("FOO=1 npx @anthropic-ai/claude-code --resume"), "claude")
 	testing.expect_value(tt, agent_name_of("/usr/local/bin/opencode run"), "opencode")

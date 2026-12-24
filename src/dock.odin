@@ -131,7 +131,7 @@ dock_toggle :: proc() {
 		layout()
 		return
 	}
-	argv := strings.fields(cfg.dock_command, context.temp_allocator)
+	argv := command_words(cfg.dock_command)
 	if dock_open(argv if len(argv) > 0 else nil) == nil do show_toast("ドックを開けませんでした")
 }
 

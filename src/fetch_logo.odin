@@ -1,3 +1,4 @@
+#+build !windows
 package kuraokami
 
 import "core:bytes"
@@ -11,6 +12,7 @@ import "core:image/qoi"
 import "core:image/tga"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -70,28 +72,32 @@ Logo_Anim :: struct {
 
 logo_anim: Logo_Anim
 
-cache_dir :: proc() -> string {
-	when ODIN_OS == .Windows do return fmt.tprintf("%s/cache", config_dir())
-	else {
-		if x := os.get_env("XDG_CACHE_HOME", context.temp_allocator); x != "" do return fmt.tprintf("%s/kuraokami", x)
-		return fmt.tprintf("%s/.cache/kuraokami", home_dir())
+// Sets one of the fetch keys of the config. Returns whether the value is bad.
+fetch_setting :: proc(k, v: string) -> (bad: bool) {
+	switch k {
+	case "startup-fetch":
+		cfg.startup_fetch = parse_bool(v)
+	case "fetch-command":
+		cfg.fetch_command = strings.clone(v)
+	case "fetch-logo":
+		cfg.fetch_logo = strings.clone(v)
+	case "fetch-logo-size":
+		bad = true
+		if x := strings.index_any(v, "xX*"); x > 0 {
+			w, ok1 := strconv.parse_int(strings.trim_space(v[:x]))
+			h, ok2 := strconv.parse_int(strings.trim_space(v[x + 1:]))
+			if ok1 &&
+			   ok2 &&
+			   w >= 4 &&
+			   h >= 2 &&
+			   w <= 200 &&
+			   h <= 100 {cfg.fetch_logo_size = {w, h}; bad = false}
+		}
+	case "fetch-logo-animate-seconds":
+		if f, ok := strconv.parse_f64(v); ok && f >= 0 do cfg.fetch_logo_seconds = f
+		else do bad = true
 	}
-}
-
-shell_quote :: proc(s: string) -> string {
-	q, _ := strings.replace_all(s, "'", `'\''`, context.temp_allocator)
-	return fmt.tprintf("'%s'", q)
-}
-
-expand_home :: proc(p: string) -> string {
-	if strings.has_prefix(p, "~/") do return fmt.tprintf("%s/%s", home_dir(), p[2:])
-	return p
-}
-
-has_ext :: proc(p: string, list: []string) -> bool {
-	e := strings.to_lower(filepath.ext(p), context.temp_allocator)
-	for x in list do if e == x do return true
-	return false
+	return
 }
 
 // Extra fastfetch arguments for the configured logo (already shell-quoted). Prepares cache files.
@@ -174,23 +180,6 @@ static_to_png :: proc(src: string) -> string {
 	out := cache_png_path(src)
 	if os.write_entire_file(out, png_encode(rgba, w, h, 4)) != nil do return ""
 	return out
-}
-
-// Box-filter downscale to fit within maxw x maxh (no-op if already small).
-downscale_rgba :: proc(px: []u8, w, h, maxw, maxh: int) -> ([]u8, int, int) {
-	k := max(1, max((w + maxw - 1) / maxw, (h + maxh - 1) / maxh))
-	if k == 1 do return px, w, h
-	nw, nh := w / k, h / k
-	out := make([]u8, nw * nh * 4, context.temp_allocator)
-	for y in 0 ..< nh do for x in 0 ..< nw {
-		sum: [4]int
-		for dy in 0 ..< k do for dx in 0 ..< k {
-			o := ((y * k + dy) * w + (x * k + dx)) * 4
-			for c in 0 ..< 4 do sum[c] += int(px[o + c])
-		}
-		for c in 0 ..< 4 do out[(y * nw + x) * 4 + c] = u8(sum[c] / (k * k))
-	}
-	return out, nw, nh
 }
 
 LOGO_FPS :: 15

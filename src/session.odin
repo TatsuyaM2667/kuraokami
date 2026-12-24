@@ -11,7 +11,8 @@ import "core:time"
 // Closing a window saves its tabs, splits, ratios, tab names and each pane's cwd; the last few windows are
 // kept (session, session.1, ...) and can be brought back from the palette or with reopen_tab.
 // With restore-session the newest one comes back by itself. Tabs closed in this window are kept in memory.
-// shortcut: scrollback contents and running programs are not saved (only layout + directories).
+// What the panes showed is saved only with save-scrollback (scrollback_save.odin).
+// shortcut: running programs are not saved, only layout and directories.
 
 SESSION_KEEP :: 5
 CLOSED_KEEP :: 20
@@ -46,6 +47,7 @@ write_tab :: proc(b: ^strings.Builder, tab: ^Tab, kind := "tab") {
 			cwd := shell_cwd(n.term)
 			cwd, _ = strings.replace_all(cwd, "\n", "", context.temp_allocator)
 			fmt.sbprintf(b, "leaf %s\n", cwd)
+			if cfg.save_scrollback do scroll_write(b, n.term)
 			return
 		}
 		fmt.sbprintf(b, "split %s %v\n", "v" if n.vertical else "h", n.ratio)
@@ -63,7 +65,7 @@ write_tab :: proc(b: ^strings.Builder, tab: ^Tab, kind := "tab") {
 
 // One unnamed tab with one pane: nothing worth bringing back.
 session_trivial :: proc(text: string) -> bool {
-	return strings.count(text, "\nleaf") <= 1 && !strings.contains(text, "\nname ")
+	return strings.count(text, "\nleaf") <= 1 && !strings.contains(text, "\nname ") && !strings.contains(text, "\nscroll ")
 }
 
 session_file :: proc(path: string, i: int) -> string {
@@ -80,6 +82,12 @@ session_rotate :: proc(path: string) {
 
 session_save :: proc() {
 	if len(app.tabs) == 0 || app.quick || len(app.exec_argv) > 0 do return
+	if !cfg.save_scrollback do for i in 0 ..< SESSION_KEEP { 	// turned off: older sessions forget it too
+		path := session_file(session_path(), i)
+		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+		if err != nil do continue
+		if s := scroll_strip(string(data)); len(s) != len(data) do session_write(path, s)
+	}
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "kuraokami-session 1\nfont %v\nactive %d\n", app.font_pt, app.cur)
 	for tab in app.tabs do write_tab(&b, tab)
@@ -89,6 +97,10 @@ session_save :: proc() {
 	path := session_path()
 	_ = os.make_directory_all(path[:strings.last_index_byte(path, '/')])
 	if !app.session_loaded do session_rotate(path) // else this window is the newer state of that file
+	session_write(path, text)
+}
+
+session_write :: proc(path, text: string) {
 	tmp := fmt.tprintf("%s.%d.tmp", path, os.get_pid())
 	if os.write_entire_file(tmp, transmute([]u8)text, {.Read_User, .Write_User}) != nil || os.rename(tmp, path) != nil do _ = os.remove(tmp)
 }
@@ -209,7 +221,12 @@ session_build :: proc(text: string) -> bool {
 		if strings.has_prefix(line, "leaf ") || line == "leaf" {
 			cwd := strings.trim_space(line[min(5, len(line)):])
 			if cwd == "" || !os.is_dir(cwd) do cwd = start_dir() // directory gone since last time
-			t := new_term(cwd)
+			scroll := ""
+			if i^ < len(lines) && strings.has_prefix(lines[i^], "scroll ") {
+				scroll = lines[i^][7:]
+				i^ += 1
+			}
+			t := new_term(cwd, scroll = scroll)
 			if t == nil do return nil
 			n := new(Node)
 			n.term = t

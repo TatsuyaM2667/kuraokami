@@ -11,6 +11,7 @@ import "core:strings"
 
 Image :: struct {
 	id:      u32,
+	num:     u32, // I=, given by the program when it leaves the id to us
 	w, h:    int,
 	pixels:  []u8, // RGBA
 	tex:     u32,
@@ -20,6 +21,7 @@ Image :: struct {
 	virt:    bool, // has a virtual placement (U=1): drawn where Unicode placeholder cells name it
 	vcols:   int, // cells the virtual placement covers (0: from the image size)
 	vrows:   int,
+	using anim: Animation,
 }
 
 Placement :: struct {
@@ -29,13 +31,18 @@ Placement :: struct {
 	col:        int,
 	cols, rows: int,
 	z:          i32,
+	parent:     u32, // relative placement: abs_row and col count from this image's placement (0: absolute)
+	parent_pid: u32,
 }
 
 Kitty_Ctrl :: struct {
-	a, t, o, d: u8,
+	a, t, o, d, e: u8,
 	f:          int,
 	s, v:       int,
-	i, p:       u32,
+	i, p, I:    u32,
+	P, Q, Y:    u32,
+	x, y, w, h: int,
+	X, H, V:    int,
 	c, r:       int,
 	m, q:       int,
 	C:          int,
@@ -53,13 +60,14 @@ Graphics :: struct {
 	next_id:      u32,
 	dead_tex:     [dynamic]u32, // textures to delete on the GL thread
 	bytes:        int,
+	animated:     bool, // some image may have a running animation
 }
 
 IMAGE_BUDGET :: 320 * 1024 * 1024
 
 gfx_destroy :: proc(g: ^Graphics) {
 	for _, img in g.images {
-		delete(img.pixels)
+		image_drop_pixels(g, img)
 		delete(img.src)
 		free(img)
 	}
@@ -81,27 +89,30 @@ gfx_shift_rows :: proc(t: ^Term, top, bot, delta: int) {
 	if len(g.placements) == 0 do return
 	lo := screen_top_abs(t) + i64(top)
 	hi := lo + i64(bot - top)
+	n := len(g.placements)
 	for i := len(g.placements) - 1; i >= 0; i -= 1 {
 		p := &g.placements[i]
-		if p.abs_row < lo || p.abs_row > hi do continue
+		if p.parent != 0 || p.abs_row < lo || p.abs_row > hi do continue
 		p.abs_row += i64(delta)
 		if p.abs_row + i64(p.rows) <= lo || p.abs_row > hi do unordered_remove(&g.placements, i)
 	}
+	if len(g.placements) != n do gfx_prune(g)
 }
 
 gfx_clear_visible :: proc(g: ^Graphics, first_abs: i64, rows: int) {
+	n := len(g.placements)
 	for i := len(g.placements) - 1; i >= 0; i -= 1 {
 		p := g.placements[i]
-		if p.abs_row + i64(p.rows) > first_abs && p.abs_row < first_abs + i64(rows) do unordered_remove(&g.placements, i)
+		if p.parent == 0 && p.abs_row + i64(p.rows) > first_abs && p.abs_row < first_abs + i64(rows) do unordered_remove(&g.placements, i)
 	}
+	if len(g.placements) != n do gfx_prune(g)
 }
 
 image_free :: proc(g: ^Graphics, id: u32) {
 	img, ok := g.images[id]
 	if !ok do return
 	if img.tex != 0 do append(&g.dead_tex, img.tex)
-	g.bytes -= len(img.pixels)
-	delete(img.pixels)
+	image_drop_pixels(g, img)
 	delete(img.src)
 	free(img)
 	delete_key(&g.images, id)
@@ -116,6 +127,7 @@ parse_kitty_ctrl :: proc(s: string, k: ^Kitty_Ctrl) {
 		if len(kv) < 3 || kv[1] != '=' do continue
 		val := kv[2:]
 		n, _ := strconv.parse_int(val)
+		u := u32(clamp(n, 0, int(max(u32)))) // ids and colors use all 32 bits
 		n = clamp(n, -(1 << 30), 1 << 30) // untrusted: keep products below int overflow
 		switch kv[0] {
 		case 'a':
@@ -133,9 +145,9 @@ parse_kitty_ctrl :: proc(s: string, k: ^Kitty_Ctrl) {
 		case 'v':
 			k.v = n
 		case 'i':
-			k.i = u32(n)
+			k.i = u
 		case 'p':
-			k.p = u32(n)
+			k.p = u
 		case 'c':
 			k.c = n
 		case 'r':
@@ -154,14 +166,44 @@ parse_kitty_ctrl :: proc(s: string, k: ^Kitty_Ctrl) {
 			k.O = n
 		case 'U':
 			k.U = n
+		case 'e':
+			k.e = val[0]
+		case 'I':
+			k.I = u
+		case 'P':
+			k.P = u
+		case 'Q':
+			k.Q = u
+		case 'Y':
+			k.Y = u
+		case 'x':
+			k.x = n
+		case 'y':
+			k.y = n
+		case 'w':
+			k.w = n
+		case 'h':
+			k.h = n
+		case 'X':
+			k.X = n
+		case 'H':
+			k.H = n
+		case 'V':
+			k.V = n
 		}
 	}
 }
 
 kitty_reply :: proc(t: ^Term, k: ^Kitty_Ctrl, msg: string) {
-	if k.i == 0 do return
+	if k.i == 0 && k.I == 0 do return
 	if k.q >= 2 || (k.q == 1 && msg == "OK") do return
-	reply(t, fmt.tprintf("\x1b_Gi=%d;%s\x1b\\", k.i, msg))
+	b := strings.builder_make(context.temp_allocator)
+	sep := "\x1b_G"
+	for f in ([?]struct {key: string, v: u32}{{"i", k.i}, {"I", k.I}, {"p", k.p}}) do if f.v != 0 {
+		fmt.sbprintf(&b, "%s%s=%d", sep, f.key, f.v)
+		sep = ","
+	}
+	reply(t, fmt.tprintf("%s;%s\x1b\\", strings.to_string(b), msg))
 }
 
 kitty_command :: proc(t: ^Term, s: []u8) {
@@ -175,6 +217,7 @@ kitty_command :: proc(t: ^Term, s: []u8) {
 		// Continuation chunk: only m (and q) are meaningful.
 		k: Kitty_Ctrl
 		parse_kitty_ctrl(ctrl_s, &k)
+		if k.a == 'q' && k.e != 0 {kitty_features(t, &k, ctrl_s); return}
 		append(&g.pending, payload)
 		if len(g.pending) > 400 * 1024 * 1024 {g.chunking = false; clear(&g.pending); return}
 		if k.m == 1 do return
@@ -189,6 +232,7 @@ kitty_command :: proc(t: ^Term, s: []u8) {
 		f = 32,
 	}
 	parse_kitty_ctrl(ctrl_s, &k)
+	if k.a == 'q' && k.e != 0 {kitty_features(t, &k, ctrl_s); return}
 	if k.m == 1 {
 		g.chunking = true
 		g.pending_ctrl = k
@@ -269,10 +313,11 @@ kitty_file_allowed :: proc(path: string, temp: bool) -> string {
 	if !filepath.is_abs(path) do return "EPERM:path must be absolute"
 	clean, _ := filepath.clean(path, context.temp_allocator)
 	if e := system_path(clean); e != "" do return e
+	when ODIN_OS == .Windows do if !local_path(clean) do return "EPERM:not a local file"
 	if temp {
 		if !strings.contains(filepath.base(clean), "tty-graphics-protocol") do return "EPERM:temp file name"
 		dir := filepath.dir(clean)
-		tmp := os.get_env("TMPDIR", context.temp_allocator)
+		tmp := os.get_env("TMPDIR" when ODIN_OS != .Windows else "TEMP", context.temp_allocator)
 		tmp_clean, _ := filepath.clean(tmp, context.temp_allocator)
 		if dir != "/tmp" && dir != "/dev/shm" && (tmp == "" || dir != tmp_clean) do return "EPERM:not in a temp dir"
 	}
@@ -281,19 +326,20 @@ kitty_file_allowed :: proc(path: string, temp: bool) -> string {
 
 // Kernel and device files: readable, but never image data an attacker should be able to make us show.
 system_path :: proc(clean: string) -> string {
-	for p in ([?]string{"/proc/", "/sys/", "/dev/"}) do if strings.has_prefix(clean, p) && !strings.has_prefix(clean, "/dev/shm/") do return "EPERM:system path"
+	when ODIN_OS != .Windows do for p in ([?]string{"/proc/", "/sys/", "/dev/"}) do if strings.has_prefix(clean, p) && !strings.has_prefix(clean, "/dev/shm/") do return "EPERM:system path"
 	return ""
 }
 
 MAX_IMAGE_DIM :: 16384
 MAX_PLACE_CELLS :: 1000
 
-kitty_place :: proc(t: ^Term, k: ^Kitty_Ctrl, img: ^Image) {
+kitty_place :: proc(t: ^Term, k: ^Kitty_Ctrl, img: ^Image) -> string {
 	g := &t.gfx
 	if k.U == 1 {
+		if k.P != 0 do return "EINVAL:a virtual placement cannot be relative"
 		// Virtual placement: nothing at the cursor, the cursor does not move.
 		img.virt, img.vcols, img.vrows = true, clamp(k.c, 0, MAX_PLACE_CELLS), clamp(k.r, 0, MAX_PLACE_CELLS)
-		return
+		return ""
 	}
 	cols, rows := clamp(k.c, 0, MAX_PLACE_CELLS), clamp(k.r, 0, MAX_PLACE_CELLS)
 	cw, ch := max(t.cell_w, 1), max(t.cell_h, 1)
@@ -315,15 +361,24 @@ kitty_place :: proc(t: ^Term, k: ^Kitty_Ctrl, img: ^Image) {
 		rows    = rows,
 		z       = k.z,
 	}
+	if k.P != 0 do if e := place_relate(g, k, &p); e != "" do return e
 	replaced := false
 	for &e in g.placements {
 		if e.img == img.id && e.pid == k.p {e = p; replaced = true; break}
 	}
 	if !replaced do append(&g.placements, p)
-	if k.C != 1 {
+	if k.C != 1 && k.P == 0 {
 		for _ in 0 ..< rows - 1 do linefeed(t)
 		t.cx = min(t.cx + cols, t.cols - 1)
 	}
+	return ""
+}
+
+// The image a command names: by id, or the newest one with the number.
+kitty_image :: proc(g: ^Graphics, k: ^Kitty_Ctrl) -> (img: ^Image, ok: bool) {
+	if k.i != 0 || k.I == 0 do return g.images[k.i]
+	for _, e in g.images do if e.num == k.I && (img == nil || e.id > img.id) do img = e // our ids count up
+	return img, img != nil
 }
 
 kitty_execute :: proc(t: ^Term, k: ^Kitty_Ctrl, payload: []u8) {
@@ -335,20 +390,20 @@ kitty_execute :: proc(t: ^Term, k: ^Kitty_Ctrl, payload: []u8) {
 	case 't', 'T':
 		px, w, h, err := kitty_load(t, k, payload)
 		if err != "" {kitty_reply(t, k, err); return}
-		if k.i == 0 {
+		unnamed := k.i == 0
+		if unnamed {
 			g.next_id += 1
 			k.i = 0x40000000 | g.next_id
 		}
 		img, exists := g.images[k.i]
-		if exists {
-			g.bytes -= len(img.pixels)
-			delete(img.pixels)
-		} else {
+		if exists do image_drop_pixels(g, img)
+		else {
 			img = new(Image)
 			img.id = k.i
 			g.images[k.i] = img
 		}
 		img.pixels, img.w, img.h = px, w, h
+		img.num = k.I if unnamed else 0
 		if k.t == 'f' {
 			if raw, e := base64.decode(string(payload), allocator = context.temp_allocator);
 			   e == nil {
@@ -359,17 +414,42 @@ kitty_execute :: proc(t: ^Term, k: ^Kitty_Ctrl, payload: []u8) {
 		}
 		img.version += 1
 		g.bytes += len(px)
-		gfx_evict(g)
-		if k.a == 'T' do kitty_place(t, k, img)
-		if !exists && img.id & 0x40000000 != 0 do return // client gave no id: spec says no reply
-		kitty_reply(t, k, "OK")
-	case 'p':
-		img, ok := g.images[k.i]
+		gfx_evict(g, img.id)
+		if k.a == 'T' do err = kitty_place(t, k, img)
+		if unnamed && k.I == 0 do return // client gave no id: spec says no reply
+		kitty_reply(t, k, "OK" if err == "" else err)
+	case 'p', 'f', 'a', 'c':
+		img, ok := kitty_image(g, k)
 		if !ok {kitty_reply(t, k, "ENOENT:no image"); return}
-		kitty_place(t, k, img)
-		kitty_reply(t, k, "OK")
+		k.i = img.id
+		err: string
+		switch k.a {
+		case 'p': err = kitty_place(t, k, img)
+		case 'f': err = kitty_frame(t, k, img, payload)
+		case 'a':
+			err = kitty_animate(t, k, img)
+			if err == "" do return // like kitty: only errors are reported
+		case 'c': err = kitty_compose(t, k, img)
+		}
+		kitty_reply(t, k, "OK" if err == "" else err)
 	case 'd':
 		d := k.d if k.d != 0 else 'a'
+		if d == 'n' || d == 'N' || d == 'f' || d == 'F' { 	// by number, or only a frame
+			img, ok := kitty_image(g, k)
+			if !ok do return
+			k.i = img.id
+			if d == 'f' || d == 'F' {
+				if kitty_delete_frame(g, k, img) || d == 'f' do return
+				k.p = 0 // the last frame: the image goes
+			}
+			d = 'i' if d == 'n' else 'I'
+		}
+		idx := place_index(g) if d == 'c' || d == 'C' else nil
+		at := make([dynamic][2]i64, context.temp_allocator) // where the placements are, before any is removed
+		if idx != nil do for p in g.placements {
+			row, col, virt, ok := place_resolve(g, idx, p)
+			append(&at, [2]i64{row, i64(col)} if ok && virt == 0 else {min(i64), 0})
+		}
 		for i := len(g.placements) - 1; i >= 0; i -= 1 {
 			p := g.placements[i]
 			hit := false
@@ -382,11 +462,8 @@ kitty_execute :: proc(t: ^Term, k: ^Kitty_Ctrl, payload: []u8) {
 				hit = p.z == k.z
 			case 'c', 'C':
 				abs := cursor_abs(t)
-				hit =
-					abs >= p.abs_row &&
-					abs < p.abs_row + i64(p.rows) &&
-					t.cx >= p.col &&
-					t.cx < p.col + p.cols
+				row, col := at[i][0], int(at[i][1])
+				hit = abs >= row && abs < row + i64(p.rows) && t.cx >= col && t.cx < col + p.cols
 			}
 			if hit do unordered_remove(&g.placements, i)
 		}
@@ -399,23 +476,25 @@ kitty_execute :: proc(t: ^Term, k: ^Kitty_Ctrl, payload: []u8) {
 		if d == 'A' || d == 'I' {
 			ids := make([dynamic]u32, context.temp_allocator)
 			for id in g.images do if d == 'A' || id == k.i do append(&ids, id)
+			if k.p != 0 do for p in g.placements do if p.img == k.i && d == 'I' {clear(&ids); break} // still shown elsewhere
 			for id in ids do image_free(g, id)
 		}
+		gfx_prune(g)
 	}
 }
 
-// Drop images with no placement first when over budget.
-gfx_evict :: proc(g: ^Graphics) {
-	if g.bytes <= IMAGE_BUDGET do return
+// Drop images with no placement when over budget (or when `need` more bytes would be), but not `keep`: it is in use.
+gfx_evict :: proc(g: ^Graphics, keep: u32, need := 0) {
+	if g.bytes + need <= IMAGE_BUDGET do return
 	ids := make([dynamic]u32, context.temp_allocator)
 	outer: for id in g.images {
 		for p in g.placements do if p.img == id do continue outer
-		if g.images[id].virt do continue // placeholder cells may name it at any time
+		if id == keep || g.images[id].virt do continue // placeholder cells may name it at any time
 		append(&ids, id)
 	}
 	for id in ids {
 		image_free(g, id)
-		if g.bytes <= IMAGE_BUDGET do return
+		if g.bytes + need <= IMAGE_BUDGET do return
 	}
 }
 
@@ -535,10 +614,10 @@ sixel_decode :: proc(t: ^Term, s: []u8) {
 	k := Kitty_Ctrl {
 		C = 1,
 	}
-	kitty_place(t, &k, img)
+	_ = kitty_place(t, &k, img)
 	rows := (h + max(t.cell_h, 1) - 1) / max(t.cell_h, 1)
 	for _ in 0 ..< rows do linefeed(t)
-	gfx_evict(g)
+	gfx_evict(g, img.id)
 }
 
 sixel_put :: proc(

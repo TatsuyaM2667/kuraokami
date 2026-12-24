@@ -91,6 +91,11 @@ ACTION_LABELS := [Action]string {
 	.Toggle_Dock       = "ドック（どのタブでも見えるペイン）を出す / 隠す",
 	.Settings          = "設定を検索して変える",
 	.Edit_Keys         = "キー割り当てを変える",
+	.Swap_Left         = "このペインを左のペインと入れ替える",
+	.Swap_Right        = "このペインを右のペインと入れ替える",
+	.Swap_Up           = "このペインを上のペインと入れ替える",
+	.Swap_Down         = "このペインを下のペインと入れ替える",
+	.Pane_To_Tab       = "このペインを新しいタブへ移す",
 	.Unbind            = "",
 }
 
@@ -115,6 +120,9 @@ palette_items :: proc() -> []Palette_Item {
 				right = bind_label(.Goto_Tab, i + 1),
 			},
 		)
+	}
+	for tab, i in app.tabs do if i != app.cur && !app.dock_focus {
+		append(&items, Palette_Item{label = fmt.tprintf("このペインをタブ %d へ移す: %s", i + 1, tab_title(tab)), kind = .Action, action = .Pane_To_Tab, arg = i + 1, right = bind_label(.Pane_To_Tab, i + 1)})
 	}
 	#reverse for n in app.notices do append(&items, Palette_Item{label = notice_label(n), kind = .Notice, arg = n.pane})
 	for s, i in app.saved do append(&items, Palette_Item{label = s.label, kind = .Session, arg = i})

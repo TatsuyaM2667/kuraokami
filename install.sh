@@ -2,6 +2,7 @@
 # Install kuraokami: binary, launcher entries (.desktop) and icon.
 #   ./install.sh                          -> ~/.local (no root)
 #   PREFIX=/usr/local sudo ./install.sh   -> system-wide
+#   on macOS: ~/Applications/kuraokami.app and a link to it in ~/.local/bin (APPDIR changes the first)
 #   DESTDIR=$pkgdir PREFIX=/usr ./install.sh   (packaging, e.g. PKGBUILD)
 # POSIX sh + POSIX tools only (BSD `install` has no -D, so directories are created explicitly).
 set -e
@@ -18,6 +19,19 @@ put() { # put <mode> <src> <dest>
 	chmod "$1" "$3.new.$$"
 	mv -f "$3.new.$$" "$3"
 }
+
+if [ "$(uname)" = Darwin ]; then
+	APPDIR=${APPDIR:-$HOME/Applications}
+	APP="$DESTDIR$APPDIR/kuraokami.app"
+	put 755 kuraokami "$APP/Contents/MacOS/kuraokami"
+	put 644 packaging/macos/Info.plist "$APP/Contents/Info.plist"
+	put 644 assets/kuraokami.icns "$APP/Contents/Resources/kuraokami.icns"
+	codesign --force --sign - "$APP" # for this machine only: ties the plist and the icon to the program
+	mkdir -p "$ROOT/bin"
+	ln -sf "$APPDIR/kuraokami.app/Contents/MacOS/kuraokami" "$ROOT/bin/kuraokami"
+	echo "installed: $APP (and $ROOT/bin/kuraokami)"
+	exit 0
+fi
 
 put 755 kuraokami "$ROOT/bin/kuraokami"
 put 644 assets/kuraokami.svg "$ROOT/share/icons/hicolor/scalable/apps/kuraokami.svg"

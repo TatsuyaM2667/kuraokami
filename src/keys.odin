@@ -67,6 +67,11 @@ Action :: enum u8 {
 	Toggle_Dock,
 	Settings,
 	Edit_Keys,
+	Swap_Left,
+	Swap_Right,
+	Swap_Up,
+	Swap_Down,
+	Pane_To_Tab,
 	Unbind,
 }
 

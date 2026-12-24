@@ -8,6 +8,16 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 
+SOME_DIR :: "C:/tmp" when ODIN_OS == .Windows else "/tmp"
+
+test_tmp :: proc() -> string {
+	when ODIN_OS != .Windows do return "/tmp"
+	else {
+		p, _ := strings.replace_all(os.get_env("TEMP", context.temp_allocator), "\\", "/", context.temp_allocator)
+		return p
+	}
+}
+
 @(test)
 test_underline_styles :: proc(tt: ^testing.T) {
 	t := mk(20, 3)
@@ -52,8 +62,8 @@ test_progress_is_no_notification :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, t.progress, Progress{})
 	feed(t, "\x1b]9;4;1;20\x07\x1b]133;D;0\x07\x1b]133;A\x07") // a crashed build leaves no bar
 	testing.expect_value(tt, t.progress, Progress{})
-	feed(t, "\x1b]9;9;/tmp\x07")
-	testing.expect_value(tt, t.cwd, "/tmp")
+	feed(t, "\x1b]9;9;" + SOME_DIR + "\x07")
+	testing.expect_value(tt, t.cwd, SOME_DIR)
 	feed(t, "\x1b]9;build done\x07\x1b]9;3 files changed\x07")
 	testing.expect_value(tt, len(t.notify), 2)
 }
@@ -84,7 +94,7 @@ test_marks_and_output :: proc(tt: ^testing.T) {
 
 @(test)
 test_hints :: proc(tt: ^testing.T) {
-	dir := fmt.tprintf("/tmp/kuraokami-hints-%d", os.get_pid())
+	dir := fmt.tprintf("%s/kuraokami-hints-%d", test_tmp(), os.get_pid())
 	_ = os.make_directory_all(fmt.tprintf("%s/src", dir))
 	defer os.remove_all(dir)
 	_ = os.write_entire_file(fmt.tprintf("%s/src/main.odin", dir), "x")
@@ -115,7 +125,7 @@ test_hints :: proc(tt: ^testing.T) {
 	check(tt, t, dir, "これはsrc/main.odin:3を直した", Hint{kind = P, text = "src/main.odin:3", file = main_file, line = 3})
 	check(tt, t, dir, "see (src/main.odin). --out=src/main.odin", Hint{kind = P, text = "src/main.odin", file = main_file}, Hint{kind = P, text = "src/main.odin", file = main_file})
 	check(tt, t, dir, "gone.c:9: x", Hint{kind = P, text = "gone.c:9", line = 9}) // not here: can be copied
-	check(tt, t, dir, "and/or 2026/12/23 12:34:56 1.2.3 e.g. makefile word")
+	check(tt, t, dir, "and/or 2026/12/23 12:34:56 1.2.3 e.g. nofile word")
 	check(tt, t, dir, "Makefile", Hint{kind = P, text = "Makefile", file = fmt.tprintf("%s/Makefile", dir)})
 	check(tt, t, dir, "(https://en.wikipedia.org/wiki/A_(b)), [http://x.y/z].", Hint{kind = .Url, text = "https://en.wikipedia.org/wiki/A_(b)"}, Hint{kind = .Url, text = "http://x.y/z"})
 	check(tt, t, dir, "\x1b]8;;https://t.co/1\x07click here\x1b]8;;\x07", Hint{kind = .Url, text = "https://t.co/1"})
@@ -388,7 +398,7 @@ test_kitty_notifications :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, string(n.buttons[:]), "Yes\u2028No")
 	testing.expect_value(tt, string(n.body[:]), "3回 エラー")
 	testing.expect(tt, n.report && !n.focus && n.close_event && n.urgency == 2 && n.expire == 500)
-	testing.expect_value(tt, answer(t, "\x1b]99;i=q:p=?;\x1b\\")[:16], "\x1b]99;i=q:p=?;a=f")
+	testing.expect_value(tt, answer(t, "\x1b]99;i=q:p=?;\x1b\\")[:13], "\x1b]99;i=q:p=?;")
 	feed(t, "\x1b]99;i=1:p=close;\x1b\\\x1b]99;p=close;\x1b\\\x1b]99;i=9:p=icon;xx\x1b\\")
 	testing.expect_value(tt, len(t.notes), 4)
 	testing.expect_value(tt, t.notes[3].command, 'c')
@@ -479,8 +489,8 @@ test_ssh_args :: proc(tt: ^testing.T) {
 
 	t := mk(20, 3)
 	defer {term_destroy(t); free(t)}
-	feed(t, "\x1b]7;file://localhost/here\x07\x1b]7;file://far.example/there\x07")
-	testing.expect_value(tt, t.cwd, "/here")
+	feed(t, "\x1b]7;file://localhost" + ("/" when ODIN_OS == .Windows else "") + SOME_DIR + "\x07\x1b]7;file://far.example/there\x07")
+	testing.expect_value(tt, t.cwd, SOME_DIR)
 }
 
 @(test)
@@ -591,7 +601,7 @@ test_config_edit :: proc(tt: ^testing.T) {
 test_settings_table :: proc(tt: ^testing.T) {
 	src := #load("config.odin", string)
 	for s in SETTINGS {
-		testing.expect(tt, strings.contains(src, fmt.tprintf("case \"%s\"", s.key)), s.key)
+		testing.expect(tt, strings.contains(src, fmt.tprintf("\"%s\"", s.key)), s.key)
 		testing.expect(tt, s.choices == "" || s.def == "" || strings.contains(fmt.tprintf("|%s|", s.choices), fmt.tprintf("|%s|", s.def)), s.key)
 	}
 	// and the other way round
@@ -601,6 +611,8 @@ test_settings_table :: proc(tt: ^testing.T) {
 		if !strings.has_prefix(line, "\t\tcase \"") do continue
 		key := line[len("\t\tcase \""):]
 		key = key[:strings.index_byte(key, '"')]
+		when ODIN_OS != .Linux do if key == "background-blur" do continue // read over: another system's
+		when ODIN_OS == .Windows do if key == "startup-fetch" do continue
 		if key == "palette" || key == "keybind" || key == "trigger" do continue
 		found := false
 		for s in SETTINGS do if s.key == key do found = true

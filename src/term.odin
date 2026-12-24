@@ -1747,8 +1747,7 @@ osc_dispatch :: proc(t: ^Term) {
 				p = p[i:]
 			}
 		}
-		delete(t.cwd)
-		t.cwd = percent_decode(p)
+		set_cwd(t, percent_decode(p))
 	case 8:
 		i := strings.index_byte(rest, ';')
 		uri := "" if i < 0 else rest[i + 1:]
@@ -1861,7 +1860,7 @@ str_dispatch :: proc(t: ^Term) {
 		i := 0
 		for i < len(s) && ((s[i] >= '0' && s[i] <= '9') || s[i] == ';') do i += 1
 		if i < len(s) && s[i] == 'q' do sixel_decode(t, s[i + 1:])
-		else if i + 1 < len(s) && s[i] == '+' && s[i + 1] == 'q' do reply(t, "\x1bP0+r\x1b\\")
+		else if i + 1 < len(s) && s[i] == '+' && s[i + 1] == 'q' do xtgettcap(t, string(s[i + 2:]))
 		else if i + 1 < len(s) && s[i] == '$' && s[i + 1] == 'q' do reply(t, "\x1bP0$r\x1b\\")
 	}
 	clear(&t.strbuf)
@@ -2000,10 +1999,11 @@ remap_anchors :: proc(t: ^Term, line_map: []int, old_base, new_base: i64) {
 	g := &t.gfx
 	for i := len(g.placements) - 1; i >= 0; i -= 1 {
 		p := &g.placements[i]
-		if p.abs_row < -(1 << 39) do continue // alt-screen placement: not reflowed
+		if p.parent != 0 || p.abs_row < -(1 << 39) do continue // follows its parent; alt-screen placement: not reflowed
 		if a, ok := remap(line_map, old_base, new_base, p.abs_row); ok do p.abs_row = a
 		else do unordered_remove(&g.placements, i)
 	}
+	gfx_prune(g)
 	n := 0
 	for m in t.marks {
 		m := m
@@ -2022,4 +2022,18 @@ remap_anchors :: proc(t: ^Term, line_map: []int, old_base, new_base: i64) {
 		n += 1
 	}
 	resize(&t.marks, n)
+}
+
+// The directory a program reported (OSC 7, OSC 9;9). Takes over `dir`.
+set_cwd :: proc(t: ^Term, dir: string) {
+	when ODIN_OS == .Windows {
+		defer delete(dir)
+		p := local_dir(dir)
+		if p == "" do return
+		delete(t.cwd)
+		t.cwd = strings.clone(p)
+	} else {
+		delete(t.cwd)
+		t.cwd = dir
+	}
 }

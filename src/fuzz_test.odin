@@ -18,7 +18,6 @@ import "core:testing"
 
 FUZZ_CASES :: #config(FUZZ_CASES, 300)
 
-@(private = "file")
 fuzz_pick :: proc(xs: []string) -> string {return xs[rand.int_max(len(xs))]}
 
 @(private = "file")
