@@ -259,6 +259,12 @@ test_keybinds :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, cfg.palette[1], u32(0xff5555))
 	testing.expect_value(tt, len(errs), 2)
 	triggers_checks(tt)
+	clear(&errs)
+	for s in SETTINGS { 	// what the settings list offers is accepted
+		if s.def != "" do config_apply_text(fmt.tprintf("%s = %s", s.key, s.def), &errs)
+		if s.choices != "" do for c in strings.split(s.choices, "|", context.temp_allocator) do config_apply_text(fmt.tprintf("%s = %s", s.key, c), &errs)
+	}
+	testing.expect(tt, len(errs) == 0, strings.join(errs[:], " / ", context.temp_allocator))
 	delete(cfg.triggers)
 	cfg.triggers = {}
 	delete(cfg.binds)

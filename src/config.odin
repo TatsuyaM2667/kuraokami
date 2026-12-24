@@ -45,6 +45,11 @@ Config :: struct {
 	shader_animation:   bool,
 	inactive_dim:       f32, // how far the panes without focus fade into the background, 0 = not at all
 	ambiguous_wide:     bool,
+	dock_position:      string, // bottom | top | left | right
+	dock_size:          f32, // part of the window
+	dock_command:       string, // "" = the shell
+	follow_container:   bool,
+	event_command:      string,
 	season:             Season, // seasonal ASCII animation
 	season_seconds:     f64, // how long it plays; 0 = forever
 	// startup
@@ -122,6 +127,8 @@ config_defaults :: proc() {
 		cursor_style       = 6,
 		palette            = DEFAULT_PALETTE,
 		opacity            = 0.7,
+		dock_position      = "bottom",
+		dock_size          = 0.3,
 		background_image_opacity = 0.35,
 		scrollbar          = true,
 		command_marks      = true,
@@ -232,6 +239,7 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			cfg.opacity_cells = parse_bool(v)
 		case "background-opacity":
 			if f, ok := strconv.parse_f32(v); ok do cfg.opacity = clamp(f, 0, 1)
+			else do bad = true
 		case "background-image":
 			cfg.background_image = strings.clone(v)
 		case "background-image-opacity":
@@ -257,14 +265,18 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			cfg.worktree_agent = strings.clone(v)
 		case "scrollback-limit":
 			if n, ok := strconv.parse_int(v); ok do cfg.scrollback = clamp(n, 0, 1_000_000)
+			else do bad = true
 		case "command", "shell":
 			cfg.shell = strings.clone(v)
 		case "window-padding":
 			if n, ok := strconv.parse_int(v); ok do cfg.padding = clamp(n, 0, 200)
+			else do bad = true
 		case "window-columns":
 			if n, ok := strconv.parse_int(v); ok do cfg.window_cols = clamp(n, 0, 1000)
+			else do bad = true
 		case "window-rows":
 			if n, ok := strconv.parse_int(v); ok do cfg.window_rows = clamp(n, 0, 500)
+			else do bad = true
 		case "copy-on-select":
 			cfg.copy_on_select = parse_bool(v)
 		case "cursor-style":
@@ -317,6 +329,18 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 		case "ambiguous-width":
 			bad = v != "narrow" && v != "wide"
 			if !bad do cfg.ambiguous_wide = v == "wide"
+		case "dock-position":
+			if v == "bottom" || v == "top" || v == "left" || v == "right" do cfg.dock_position = strings.clone(v)
+			else do bad = true
+		case "dock-size":
+			if f, ok := strconv.parse_f32(v); ok && f >= 0.1 && f <= 0.8 do cfg.dock_size = f
+			else do bad = true
+		case "dock-command":
+			cfg.dock_command = strings.clone(v)
+		case "follow-container":
+			cfg.follow_container = parse_bool(v)
+		case "event-command":
+			cfg.event_command = strings.clone(v)
 		case "season-effect":
 			bad = true
 			for name, s in SEASON_NAMES do if name == v do cfg.season, bad = s, false

@@ -37,6 +37,8 @@ Node :: struct {
 	branch:         string,
 	ports:          [6]u16,
 	place:          Place, // ssh, container, root (protocols.odin)
+	cwd_told:       string, // events.odin
+	cwd_time:       f64,
 }
 
 Tab :: struct {
@@ -123,6 +125,22 @@ App :: struct {
 	palette_text:                                       [dynamic]rune,
 	palette_sel:                                        int,
 	palette_time:                                       f64,
+	palette_mode:                                       Palette_Mode,
+	palette_back:                                       string, // what was typed in the list an entry came from
+	palette_back_sel:                                   int,
+	palette_box:                                        Rect, // the rows on screen
+	palette_first:                                      int,
+	palette_press:                                      bool, // the release belongs to the palette too
+	config_text:                                        string, // the config file while the settings are open
+	setting:                                            int, // index into SETTINGS
+	key_action:                                         Action, // gets the next key
+	key_arg:                                            int,
+	key_again:                                          Chord, // in use elsewhere: pressed twice it is taken
+	dock:                                               ^Tab, // dock.odin; nil: none
+	dock_on, dock_focus, dock_drag:                     bool, // shown; has the keyboard; its divider is being dragged
+	dock_size:                                          f32, // after resizing it, 0 = dock-size
+	dock_rect, dock_area:                               Rect,
+	event_wait:                                         f64, // seconds until a held back cwd event
 	renaming:                                           ^Tab, // the palette asks for this tab's name
 	closed:                                             [dynamic]Closed_Tab, // tabs closed in this window, latest last
 	saved:                                              [dynamic]Saved_Session, // refreshed when the palette opens
@@ -195,7 +213,6 @@ reader_proc :: proc(t: ^Term) {
 	}
 }
 
-current_tab :: proc() -> ^Tab {return app.tabs[app.cur]}
 focused :: proc() -> ^Term {return current_tab().focus.term}
 
 show_toast :: proc(msg: string) {
@@ -296,7 +313,9 @@ new_term :: proc(cwd: string, argv: []string = nil) -> ^Term {
 }
 
 switch_tab :: proc(i: int) {
-	if i == app.cur || i < 0 || i >= len(app.tabs) do return
+	if i < 0 || i >= len(app.tabs) do return
+	dock_unfocus()
+	if i == app.cur do return
 	app.tab_prev = app.cur
 	app.tab_dir = 1 if i > app.cur else -1
 	app.tab_anim_start = app.now
@@ -319,15 +338,18 @@ new_tab :: proc() {
 	// The first terminal starts in working-directory (home by default), not wherever the launcher
 	// happened to run us; later tabs follow the current tab like a browser.
 	cwd := shell_cwd(focused()) if len(app.tabs) > 0 else start_dir()
+	from := focused() if len(app.tabs) > 0 else nil
 	t := new_term(cwd)
 	if t == nil {show_toast("failed to start shell"); return}
 	app.season_start = app.now
 	add_tab(t)
+	follow_container(from, t)
 }
 
 split :: proc(vertical: bool) {
 	tab := current_tab()
-	split_leaf(tab, tab.focus, vertical)
+	from := tab.focus.term
+	follow_container(from, split_leaf(tab, tab.focus, vertical))
 }
 
 // Split `leaf` in two; the new pane (running argv, or the shell) gets the focus.
@@ -394,7 +416,9 @@ close_leaf :: proc(tab: ^Tab, leaf: ^Node) -> bool {
 	if app.copy.term == t do copy_close()
 	if app.sb_drag == leaf do app.sb_drag = nil
 	if app.sticky.node == leaf do app.sticky = {}
+	event_close(leaf, "exit" if t.exited else "closed")
 	delete(leaf.branch)
+	delete(leaf.cwd_told)
 	pty_close(t)
 	term_stop(t)
 	// GPU textures belong to this (GL) thread: release them before the Term can be freed.
@@ -438,6 +462,7 @@ agents_tile :: proc() {
 	for n in leaves do if n.term == was_focus do tab.focus = n
 	append(&app.tabs, tab)
 	app.cur, app.tab_prev = len(app.tabs) - 1, -1
+	app.dock_focus = false
 	layout()
 }
 
@@ -453,6 +478,11 @@ build_chain :: proc(nodes: []^Node, vertical: bool) -> ^Node {
 
 close_pane :: proc(leaf: ^Node, remember := true) {
 	if app.drag != nil do app.drag = nil
+	if app.dock != nil && contains_leaf(app.dock.root, leaf) {
+		if !close_leaf(app.dock, leaf) do dock_drop()
+		layout()
+		return
+	}
 	for tab, i in app.tabs {
 		if !contains_leaf(tab.root, leaf) do continue
 		if remember && tab.root == leaf do closed_push(tab, i)
@@ -528,7 +558,13 @@ layout :: proc() {
 	app.tabbar_h = fonts.cell_h + 14 if tabbar_visible() else 0
 	sw := agent_sidebar_w() // agent sidebar on the left, below the tab bar
 	pw := agent_panel_w() // Claude Code panel on the right
-	for tab in app.tabs do layout_node(view_root(tab), {sw, app.tabbar_h, int(w) - sw - pw, int(h) - app.tabbar_h})
+	area := Rect{sw, app.tabbar_h, int(w) - sw - pw, int(h) - app.tabbar_h}
+	if app.dock_on {
+		app.dock_area = area
+		area, app.dock_rect = dock_cut(area, cfg.dock_position, dock_ratio())
+		layout_node(view_root(app.dock), app.dock_rect)
+	}
+	for tab in app.tabs do layout_node(view_root(tab), area)
 	app.redraw = true
 	update_ime_rect()
 }
@@ -554,8 +590,9 @@ set_font_size :: proc(pt: f32) {
 }
 
 apply_config :: proc() {
-	season, secs := cfg.season, cfg.season_seconds
+	season, secs, dock := cfg.season, cfg.season_seconds, cfg.dock_size
 	errs := config_load()
+	if cfg.dock_size != dock do app.dock_size = 0
 	if cfg.season != season || cfg.season_seconds != secs do app.season_start = app.now // show the new one
 	set_font_size(cfg.font_size)
 	refresh_term_colors()
@@ -609,8 +646,7 @@ anim_tick :: proc(dt: f64) -> bool {
 		active: bool,
 	}
 	ctx := Ctx{dt, false}
-	for_leaves(
-		view_root(current_tab()),
+	for_visible(
 		proc(n: ^Node, data: rawptr) {
 			ctx := (^Ctx)(data)
 			t := n.term
@@ -658,6 +694,7 @@ anim_tick :: proc(dt: f64) -> bool {
 		&ctx,
 	)
 	active = ctx.active
+	if touch_fling(dt) do active = true
 	if cfg.animation {
 		if app.now - app.start_time < 0.35 do active = true
 		if cfg.visual_bell && app.now - app.bell_time < 0.3 do active = true
@@ -724,7 +761,7 @@ draw_tab :: proc(tab: ^Tab, active: bool, blink: f32) {
 			sync.mutex_unlock(&t.mu)
 			draw_term(t, r, leaf_opts(n, n == ctx.tab.focus && ctx.active, ctx.blink))
 			draw_pane_extras(n, n == ctx.tab.focus && ctx.active)
-			if cfg.inactive_dim > 0 && n != ctx.tab.focus && !ctx.tab.broadcast do dim_pane(n.rect, t.bg_color)
+			if cfg.inactive_dim > 0 && (n != ctx.tab.focus || (app.dock_on && ctx.tab != current_tab())) && !ctx.tab.broadcast do dim_pane(n.rect, t.bg_color)
 		}, &ctx)
 	scissor(0, 0, ren.width, ren.height)
 	draw_dividers(view_root(tab))
@@ -820,7 +857,7 @@ draw_overlay_ui :: proc(w, h: int) {
 		if age < 4.5 {
 			a := u8(255 * clamp(min(age / 0.15, (4.5 - age)), 0, 1)) if cfg.animation else 255
 			msg := truncate_cells(fmt.tprintf("  %s  ", app.toast), max(1, w / fonts.cell_w - 2))
-			mw := f32(fonts.cell_w * strings.rune_count(msg))
+			mw := f32(fonts.cell_w * text_cells(msg))
 			slide := f32(0) if !cfg.animation else (1 - ease_out(age / 0.2)) * f32(fonts.cell_h)
 			draw_text(
 				&ren.ov,
@@ -866,12 +903,14 @@ render :: proc() {
 		frame_begin(int(w), int(h))
 		draw_background(int(w), int(h))
 		p := ease_out((app.now - app.tab_anim_start) / 0.25)
-		if cfg.animation && app.tab_prev >= 0 && app.tab_prev < len(app.tabs) && p < 1 {
+		if cfg.animation && app.tab_prev >= 0 && app.tab_prev < len(app.tabs) && p < 1 && !(app.dock_on && dock_beside()) { // it would slide under the dock
 			set_offset(-app.tab_dir * p * f32(w))
 			draw_tab(app.tabs[app.tab_prev], false, blink)
 			set_offset(app.tab_dir * (1 - p) * f32(w))
 		} else do set_offset(0)
-		draw_tab(current_tab(), true, blink)
+		draw_tab(front_tab(), !app.dock_focus, blink)
+		set_offset(0)
+		draw_dock(blink)
 		draw_overlay_ui(int(w), int(h))
 		if !fonts.atlas_reset do break
 		fonts.atlas_reset = false
@@ -1076,7 +1115,7 @@ jump_prompt :: proc(t: ^Term, dir: int) {
 resize_split :: proc(vertical: bool, delta: f32) {
 	n := current_tab().focus.parent
 	for n != nil && n.vertical != vertical do n = n.parent
-	if n == nil do return
+	if n == nil {dock_resize(vertical, delta); return}
 	n.ratio = clamp(n.ratio + delta, 0.1, 0.9)
 	layout()
 }
@@ -1130,6 +1169,12 @@ run_action :: proc(b: Keybind) {
 		show_toast("見えている全ペインに同時に入力します" if tab.broadcast else "同時入力をやめました")
 	case .Toggle_Recording:
 		toggle_recording(t)
+	case .Toggle_Dock:
+		dock_toggle()
+	case .Settings:
+		settings_open(.Settings)
+	case .Edit_Keys:
+		settings_open(.Keys)
 	case .Split_Right:
 		split(true)
 	case .Split_Down:
@@ -1259,13 +1304,16 @@ SAMPLE_CONFIG :: `# kuraokami config (hot-reloaded on save)
 # cursor-blink = true
 # cursor-trail = true
 # smooth-scroll = true
-# custom-shader = builtin:aurora   # builtin:crt builtin:aurora builtin:cursor-glow or a .glsl path
+# custom-shader = builtin:aurora   # builtin:crt builtin:aurora builtin:cursor-glow builtin:signals or a .glsl path
 # season-effect = auto         # off auto snow christmas sakura fireflies momiji
 # season-effect-seconds = 30   # 0 = never stops
 # background-image = ~/Pictures/x.png
 # background-blur = true       # Wayland: GNOME 51, KDE Plasma
 # inactive-pane-dim = 0.3     # 0 - 0.9: panes without focus
 # ambiguous-width = wide      # two cells for characters like ○ and ※
+# dock-position = right        # bottom top left right: pane that stays in every tab (action toggle_dock)
+# follow-container = true      # splits of a pane inside a container open in the same container
+# event-command = ~/bin/on-event   # called with: cwd <pane> <dir> | close <pane> exit|closed|window
 # editor = zed                 # Ctrl+click or hints on "file:line"; default $VISUAL, $EDITOR, or one that is installed
 # keep-running = busy          # closing the window keeps running programs alive: false busy true
 # startup-fetch = true
@@ -1289,7 +1337,7 @@ focus_dir :: proc(dir: [2]int) {
 		dir  = dir,
 		dist = max(int),
 	}
-	for_leaves(view_root(tab), proc(n: ^Node, data: rawptr) {
+	for_visible(proc(n: ^Node, data: rawptr) {
 			fs := (^Focus_Search)(data)
 			a, b := fs.from, n.rect
 			ac := [2]int{a.x + a.w / 2, a.y + a.h / 2}
@@ -1300,7 +1348,7 @@ focus_dir :: proc(dir: [2]int) {
 			dist := along + 2 * abs(d.x * fs.dir.y + d.y * fs.dir.x)
 			if dist < fs.dist {fs.dist = dist; fs.best = n}
 		}, &fs)
-	if fs.best != nil {tab.focus = fs.best; app.redraw = true; update_ime_rect()}
+	if fs.best != nil do focus_node(fs.best)
 }
 
 // ---------- search ----------
@@ -1392,8 +1440,9 @@ on_key :: proc(e: sdl.KeyboardEvent) {
 		return
 	}
 	if app.palette_on {
+		recording := app.palette_mode == .Record // the key was meant for the binding, not for the list
 		palette_key(e)
-		suppress_text_of(e, e.mod & sdl.KMOD_CTRL != {})
+		suppress_text_of(e, recording || e.mod & sdl.KMOD_CTRL != {})
 		return
 	}
 	if app.hints.on || app.copy.on {
@@ -1519,7 +1568,7 @@ pane_at :: proc(px, py: int) -> ^Node {
 		n:    ^Node,
 	}
 	h := Hit{px, py, nil}
-	for_leaves(view_root(current_tab()), proc(n: ^Node, data: rawptr) {
+	for_visible(proc(n: ^Node, data: rawptr) {
 			h := (^Hit)(data)
 			r := n.rect
 			if h.x >= r.x && h.x < r.x + r.w && h.y >= r.y && h.y < r.y + r.h do h.n = n
@@ -1541,6 +1590,11 @@ divider_at :: proc(n: ^Node, px, py: int) -> ^Node {
 	}
 	if d := divider_at(n.a, px, py); d != nil do return d
 	return divider_at(n.b, px, py)
+}
+
+pane_divider_at :: proc(px, py: int) -> ^Node {
+	if d := divider_at(view_root(front_tab()), px, py); d != nil || !app.dock_on do return d
+	return divider_at(view_root(app.dock), px, py)
 }
 
 cell_at :: proc(n: ^Node, px, py: int) -> (int, int) {
@@ -1662,6 +1716,8 @@ url_allowed :: proc(u: string) -> bool {
 
 on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	px, py := int(e.x * app.density), int(e.y * app.density)
+	if !e.down && app.palette_press {app.palette_press = false; return}
+	if e.down && app.palette_on && palette_click(px, py) {app.palette_press = true; return}
 	if e.down && agent_sidebar_visible() && agent_sidebar_click(px, py) do return
 	if e.down && agent_panel_click(px, py) do return
 	if (app.tabbar_h > 0 && py < app.tabbar_h) || (!e.down && app.tab_drag >= 0) {
@@ -1672,8 +1728,9 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	}
 	if e.button == 1 {
 		if e.down {
-			if d := divider_at(view_root(current_tab()), px, py);
-			   d != nil {app.drag = d; app.redraw = true; return}
+			if on_dock_divider(px, py) {app.dock_drag = true; app.redraw = true; return}
+			if d := pane_divider_at(px, py); d != nil {app.drag = d; app.redraw = true; return}
+		} else if app.dock_drag {app.dock_drag = false; app.redraw = true; return
 		} else if app.drag != nil {app.drag = nil; app.redraw = true; return}
 	}
 	n := pane_at(px, py)
@@ -1687,8 +1744,7 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	if e.down && app.hints.on do hints_close()
 	if e.down && app.copy.on do copy_close()
 	if e.button == 1 && e.down && extras_click(n, px, py) do return
-	tab := current_tab()
-	if e.down && tab.focus != n {tab.focus = n; app.redraw = true; update_ime_rect()}
+	if e.down && current_tab().focus != n do focus_node(n)
 	t := n.term
 	x, y := cell_at(n, px, py)
 	mod := sdl.GetModState()
@@ -1762,6 +1818,7 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 		app.redraw = true
 	}
 	if app.sb_drag != nil {scrollbar_drag_to(app.sb_drag, py); return}
+	if app.dock_drag {dock_drag_to(px, py); return}
 	if app.drag != nil {
 		n := app.drag
 		if n.vertical do n.ratio = clamp(f32(px - n.rect.x) / f32(max(n.rect.w, 1)), 0.1, 0.9)
@@ -1871,8 +1928,8 @@ process_wake :: proc() {
 		visible: bool,
 		tab:     ^Tab,
 	}
-	for tab, ti in app.tabs {
-		ctx := Ctx{&dead, ti == app.cur, tab}
+	for tab, ti in all_tabs() {
+		ctx := Ctx{&dead, on_screen(ti), tab}
 		progress := tab.progress
 		tab.progress = {}
 		defer if tab.progress != progress do app.redraw = true
@@ -2000,6 +2057,7 @@ main :: proc() {
 	_ = sdl.SetHint(sdl.HINT_APP_NAME, "kuraokami")
 	_ = sdl.SetHint(sdl.HINT_APP_ID, "kuraokami") // Wayland app_id: matches kuraokami.desktop for the launcher icon
 	_ = sdl.SetHint(sdl.HINT_IME_IMPLEMENTED_UI, "composition")
+	_ = sdl.SetHint(sdl.HINT_TOUCH_MOUSE_EVENTS, "0") // touch.odin does it
 	if !sdl.Init({.VIDEO, .EVENTS}) {
 		fmt.eprintln("kuraokami: SDL_Init failed:", sdl.GetError())
 		os.exit(1)
@@ -2114,7 +2172,7 @@ main :: proc() {
 		if sms := season_tick(); sms >= 0 do timeout = sms if timeout < 0 else min(timeout, sms)
 		// Running agents: re-check once a second (working -> idle needs time to pass). No agents, no wakeups.
 		if ams := agent_tick(); ams >= 0 do timeout = ams if timeout < 0 else min(timeout, ams)
-		for ms in ([?]i32{scrollbar_tick(), progress_tick()}) do if ms >= 0 do timeout = ms if timeout < 0 else min(timeout, ms)
+		for ms in ([?]i32{scrollbar_tick(), progress_tick(), event_tick()}) do if ms >= 0 do timeout = ms if timeout < 0 else min(timeout, ms)
 		got := sdl.WaitEvent(&ev) if timeout < 0 else sdl.WaitEventTimeout(&ev, timeout)
 		app.now = now_s()
 		if got {
@@ -2130,7 +2188,7 @@ main :: proc() {
 		if app.redraw && !app.quick_hidden do render()
 		free_all(context.temp_allocator)
 	}
-	for tab in app.tabs do for_leaves(tab.root, proc(n: ^Node, _: rawptr) {pty_close(n.term)}, nil)
+	for tab in all_tabs() do for_leaves(tab.root, proc(n: ^Node, _: rawptr) {event_close(n, "window"); pty_close(n.term)}, nil)
 	if app.quick do quick_cleanup()
 	ctl_cleanup(app.ctl_path)
 	sdl.Quit()
@@ -2191,6 +2249,8 @@ handle_event :: proc(ev: ^sdl.Event) {
 		on_mouse_motion(ev.motion)
 	case .MOUSE_WHEEL:
 		on_wheel(ev.wheel)
+	case .FINGER_DOWN, .FINGER_MOTION, .FINGER_UP, .FINGER_CANCELED:
+		if sdl.GetTouchDeviceType(ev.tfinger.touchID) == .DIRECT do touch_event(ev.tfinger) // no trackpads
 	case .DROP_FILE:
 		// Drag & drop a file: paste its shell-quoted path. Control characters (a newline in a
 		// crafted file name would run a command) are replaced.

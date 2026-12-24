@@ -48,7 +48,7 @@ fade :: proc(c: u32, a: f32) -> [4]u8 {return rgba(c, u8(clamp(a, 0, 1) * 255))}
 
 draw_splashes :: proc() {
 	if len(app.tabs) == 0 do return
-	for_leaves(view_root(current_tab()), proc(n: ^Node, _: rawptr) {
+	for_visible(proc(n: ^Node, _: rawptr) {
 		if n.splash > 0 && app.now - n.splash < SPLASH_LEN do draw_splash(n)
 	}, nil)
 }
@@ -427,6 +427,7 @@ al :: proc() -> runtime.Allocator {return virtual.arena_allocator(&cp.arena)}
 agent_panel_term :: proc() -> (^Term, Agent_Kind, string, f64) {
 	if !cfg.agent_panel || !app.agents_on || len(app.tabs) == 0 do return nil, .Other, "", 0
 	t := focused()
+	if app.dock_focus && t.agent.shown == .None do t = front_tab().focus.term // the panel stays while the dock is used
 	sync.mutex_lock(&t.mu)
 	defer sync.mutex_unlock(&t.mu)
 	kind, _ := agent_kind(t.agent.name)

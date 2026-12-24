@@ -68,6 +68,9 @@
 | — | `detach_window` | ウィンドウを閉じて、中のプログラムは動かし続ける |
 | — | `broadcast_input` | 今のタブで見えている全ペインに同時に入力する / やめる |
 | — | `toggle_recording` | ペインの録画を始める / 保存する |
+| — | `toggle_dock` | ドック（どのタブでも見えるペイン）を出す / 隠す |
+| — | `settings` | 設定を検索して変える |
+| — | `edit_keys` | キー割り当てを画面で変える |
 | `Ctrl+Shift+,` | `open_config` | 設定ファイルを開く |
 | `Ctrl+Shift+R` | `reload_config` | 設定を読み直す |
 | `F11` | `toggle_fullscreen` | フルスクリーン |
@@ -91,6 +94,14 @@ macOS では、これに加えて `Cmd+C` `Cmd+V` `Cmd+T` `Cmd+W` `Cmd+D`（右�
 | プロンプト上をクリック | カーソルをそこへ移動（`cursor-click-to-move`） |
 
 ## 割り当てを変える
+
+いちばん簡単なのは、コマンドパレット（`Ctrl+Shift+P`）の「キー割り当てを変える」です。
+
+1. アクションの名前で検索し、Enter を押す（クリックでも可）
+2. 使いたいキーを押す。ほかで使われているキーは知らせるので、置き換えてよければもう一度押す
+3. 割り当てを外すときは、キーの代わりに Backspace を押す
+
+結果は設定ファイルの `keybind` の行になります。2 キーの割り当て（`ctrl+a>c`）は、下の書式で直接書いてください。
 
 ```ini title="~/.config/kuraokami/config"
 # 追加・上書き
@@ -164,6 +175,8 @@ keybind = ctrl+a>b=broadcast_input
 | `agents_tile` `toggle_zoom` `next_unread` `notifications` `agent_worktree` | エージェントを並べる・最大化・通知・worktree |
 | `detach_window` | ウィンドウを閉じて動かし続ける |
 | `broadcast_input` `toggle_recording` | 同時入力・録画 |
+| `toggle_dock` | ドック |
+| `settings` `edit_keys` | 設定とキー割り当ての画面 |
 | `unbind` | 既定の割り当てを外す |
 
 コマンドパレット（`Ctrl+Shift+P`）では、英語のアクション名でも検索できます（`split` で分割系が出る）。

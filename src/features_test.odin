@@ -524,3 +524,101 @@ test_pointer_shapes :: proc(tt: ^testing.T) {
 	feed(t, "\x1b]22;text\x07\x1bc")
 	testing.expect_value(tt, shape(t), "")
 }
+
+@(test)
+test_container_entry :: proc(tt: ^testing.T) {
+	for c in ([?][2]string {
+		{"docker exec -it web bash", "docker exec -it web bash"},
+		{"docker exec -it -u root web python app.py", "docker exec -it -u root web sh"},
+		{"podman exec -ti -w /srv db /bin/zsh -l", "podman exec -it db /bin/zsh"},
+		{"podman run --rm -it --name box alpine", "podman exec -it box sh"},
+		{"docker run -it --name=a.b alpine ash", "docker exec -it a.b sh"},
+		{"distrobox enter dev", "distrobox enter dev"},
+		{"distrobox enter -n dev -- htop", "distrobox enter dev"},
+		{"toolbox enter", "toolbox enter"},
+		{"kubectl exec -it -n prod -c app pod-1 -- bash", "kubectl exec -it -n prod -c app pod-1 -- bash"},
+		{"kubectl exec -it pod-1 -c app -- bash", ""},
+		// no name to go to, or another daemon or cluster
+		{"docker run -it alpine", ""},
+		{"docker --host tcp://evil exec -it web sh", ""},
+		{"kubectl exec --context other pod -- sh", ""},
+		{"docker exec -d web sleep 9", ""},
+		{"docker ps", ""},
+		// what a program in the pane could make up
+		{"docker exec -it $(id) sh", ""},
+		{"docker exec -it web;id sh", ""},
+		{"docker exec -it -u `id` web sh", ""},
+		{"docker exec -it web /tmp/$x/bash", "docker exec -it web sh"},
+		{"/tmp/docker exec -it web sh", ""},
+		{"distrobox enter --additional-flags x", ""},
+	}) {
+		testing.expect_value(tt, container_entry(c[0]), c[1])
+	}
+}
+
+@(test)
+test_config_edit :: proc(tt: ^testing.T) {
+	src := "# font-size = 9\nfont-size = 10\nforeground = #ffffff\nfont-size = 12 # big\nkeybind = ctrl+a=copy\nkeybind = ctrl+shift+d=split_right\n"
+	v, ok := config_value(src, "font-size")
+	testing.expect(tt, ok && v == "12")
+	_, ok = config_value(src, "theme")
+	testing.expect(tt, !ok)
+	// only the line that counts changes, and it keeps its comment
+	s := config_set(src, "font-size", "14")
+	testing.expect_value(tt, s, "# font-size = 9\nfont-size = 10\nforeground = #ffffff\nfont-size = 14 # big\nkeybind = ctrl+a=copy\nkeybind = ctrl+shift+d=split_right\n")
+	s = config_set(src, "font-size", "")
+	testing.expect_value(tt, s, "# font-size = 9\nforeground = #ffffff\nkeybind = ctrl+a=copy\nkeybind = ctrl+shift+d=split_right\n")
+	testing.expect_value(tt, config_set("a = b\n\n\n", "tab-bar", "auto"), "a = b\ntab-bar = auto\n")
+	testing.expect_value(tt, config_set("", "tab-bar", "auto"), "tab-bar = auto\n")
+	// a theme below the colors would undo them
+	testing.expect(tt, strings.has_prefix(config_set(src, "theme", "nord"), "# font-size = 9\ntheme = nord\nfont-size = 10\n"))
+	testing.expect_value(tt, config_set("shell = zsh\n", "command", "fish"), "command = fish\n")
+
+	_, d, _, _ := bind_parse("ctrl+shift+d=x")
+	testing.expect_value(tt, chord_spec(d), "ctrl+shift+d")
+	s = config_bind("keybind = Shift+Ctrl+D = copy\nx = 1\n", {}, d, "split_down")
+	testing.expect_value(tt, s, "x = 1\nkeybind = ctrl+shift+d=split_down\n")
+	testing.expect_value(tt, config_bind(s, {}, d, ""), "x = 1\n")
+	// every key survives being written and read again
+	for spec in DEFAULT_BINDS {
+		p, c, act, pok := bind_parse(spec)
+		_, c2, act2, ok2 := bind_parse(fmt.tprintf("%s=%s", chord_spec(c), act))
+		testing.expect(tt, pok && ok2 && p == {} && c == c2 && act == act2 && default_bind(p, c), spec)
+	}
+}
+
+@(test)
+test_settings_table :: proc(tt: ^testing.T) {
+	src := #load("config.odin", string)
+	for s in SETTINGS {
+		testing.expect(tt, strings.contains(src, fmt.tprintf("case \"%s\"", s.key)), s.key)
+		testing.expect(tt, s.choices == "" || s.def == "" || strings.contains(fmt.tprintf("|%s|", s.choices), fmt.tprintf("|%s|", s.def)), s.key)
+	}
+	// and the other way round
+	rest := src[strings.index(src, "config_apply_text :: proc"):]
+	rest = rest[:strings.index(rest, "config_load :: proc")]
+	for line in strings.split_lines_iterator(&rest) {
+		if !strings.has_prefix(line, "\t\tcase \"") do continue
+		key := line[len("\t\tcase \""):]
+		key = key[:strings.index_byte(key, '"')]
+		if key == "palette" || key == "keybind" || key == "trigger" do continue
+		found := false
+		for s in SETTINGS do if s.key == key do found = true
+		testing.expect(tt, found, key)
+	}
+}
+
+@(test)
+test_dock_cut :: proc(tt: ^testing.T) {
+	area := Rect{10, 20, 1000, 500}
+	for p in ([?]string{"bottom", "top", "left", "right"}) {
+		a, b := dock_cut(area, p, 0.3)
+		if p == "left" || p == "right" {
+			testing.expect(tt, a.w + b.w + 2 == area.w && a.h == area.h && b.h == area.h && b.w == 299, p)
+			testing.expect(tt, min(a.x, b.x) == area.x && max(a.x + a.w, b.x + b.w) == area.x + area.w, p)
+		} else {
+			testing.expect(tt, a.h + b.h + 2 == area.h && a.w == area.w && b.w == area.w && b.h == 149, p)
+			testing.expect(tt, min(a.y, b.y) == area.y && max(a.y + a.h, b.y + b.h) == area.y + area.h, p)
+		}
+	}
+}

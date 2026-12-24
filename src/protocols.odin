@@ -106,18 +106,21 @@ visibility_report :: proc(t: ^Term) -> string {return "\x1b[?999;2n" if t.unseen
 panes_tick :: proc() {
 	flags := sdl.GetWindowFlags(app.window)
 	covered := app.quick_hidden || .OCCLUDED in flags || .MINIMIZED in flags || .HIDDEN in flags
-	for tab, i in app.tabs {
+	app.event_wait = max(f64)
+	for tab, i in all_tabs() {
 		leaves := make([dynamic]^Node, context.temp_allocator)
 		collect_leaves(tab.root, &leaves)
 		for n in leaves {
 			t := n.term
-			unseen := covered || i != app.cur || (tab.zoom != nil && tab.zoom != n)
+			unseen := covered || !on_screen(i) || (tab.zoom != nil && tab.zoom != n)
 			sync.mutex_lock(&t.mu)
 			tell := unseen != t.unseen && t.vis_notify
 			t.unseen = unseen
 			place := place_update(t)
+			cwd := strings.clone(t.cwd, context.temp_allocator) if t.cwd != n.cwd_told else ""
 			sync.mutex_unlock(&t.mu)
 			if tell do pty_write(t, transmute([]u8)visibility_report(t))
+			event_cwd(n, cwd)
 			if place != n.place {n.place = place; app.redraw = true}
 		}
 	}
@@ -205,7 +208,11 @@ context_command :: proc(t: ^Term, s: string) {
 // Most hosts send no OSC 3008, so the command line reported by the shell integration counts too.
 context_on_command :: proc(t: ^Term, cmd: string) {
 	for c in t.contexts do if c.id == OWN_CONTEXT do return // typed at the far end of an ssh
-	if p := command_place(cmd); p.kind != .Here do context_push(t, OWN_CONTEXT, p)
+	if p := command_place(cmd); p.kind != .Here {
+		context_push(t, OWN_CONTEXT, p)
+		delete(t.container)
+		t.container = strings.clone(container_entry(cmd))
+	}
 }
 
 // First word that is no option; `valued` are the options followed by a value.
@@ -719,7 +726,7 @@ pointer_command :: proc(t: ^Term, rest: string) {
 
 // A program changed the shape while the mouse was still.
 pointer_refresh :: proc() {
-	if len(app.tabs) == 0 || app.selecting || app.drag != nil || app.sb_drag != nil do return
+	if len(app.tabs) == 0 || app.selecting || app.drag != nil || app.dock_drag || app.sb_drag != nil do return
 	px, py := int(app.mouse_px[0]), int(app.mouse_px[1])
 	n := pane_at(px, py)
 	if n == nil do return
@@ -733,9 +740,10 @@ pointer_refresh :: proc() {
 pointer_update :: proc(px, py: int) {
 	n := pane_at(px, py)
 	if n == nil do return
-	if d := divider_at(view_root(current_tab()), px, py); d != nil {
+	d := pane_divider_at(px, py)
+	if at_dock := on_dock_divider(px, py); d != nil || at_dock {
 		app.pointer = 0
-		_ = sdl.SetCursor(app.cursor_ew if d.vertical else app.cursor_ns)
+		_ = sdl.SetCursor(app.cursor_ew if (dock_beside() if at_dock else d.vertical) else app.cursor_ns)
 		return
 	}
 	sync.mutex_lock(&n.term.mu)

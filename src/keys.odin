@@ -64,6 +64,9 @@ Action :: enum u8 {
 	Detach_Window,
 	Broadcast_Input,
 	Toggle_Recording,
+	Toggle_Dock,
+	Settings,
+	Edit_Keys,
 	Unbind,
 }
 
@@ -244,24 +247,28 @@ parse_action :: proc(s: string) -> (Action, int, bool) {
 
 // "trigger=action[:arg]", where trigger may be "first>second" (two keys one after the other); later bindings replace earlier ones with the same trigger.
 bind_add :: proc(spec: string) -> bool {
-	i := strings.last_index_byte(spec, '=')
-	if i <= 0 do return false
-	trig, act := spec[:i], spec[i + 1:]
-	prefix: Chord
-	if j := strings.index_byte(trig, '>'); j >= 0 {
-		m, k, ok := parse_trigger(trig[:j])
-		if !ok do return false
-		prefix, trig = {m, k}, trig[j + 1:]
-	}
-	mods, key, ok := parse_trigger(trig)
+	prefix, chord, act, ok := bind_parse(spec)
 	if !ok do return false
 	a, arg, ok2 := parse_action(act)
 	if !ok2 do return false
 	for j := len(cfg.binds) - 1; j >= 0; j -= 1 {
-		if cfg.binds[j].prefix == prefix && cfg.binds[j].chord == {mods, key} do ordered_remove(&cfg.binds, j)
+		if cfg.binds[j].prefix == prefix && cfg.binds[j].chord == chord do ordered_remove(&cfg.binds, j)
 	}
-	if a != .Unbind do append(&cfg.binds, Keybind{prefix, {mods, key}, a, arg})
+	if a != .Unbind do append(&cfg.binds, Keybind{prefix, chord, a, arg})
 	return true
+}
+
+bind_parse :: proc(spec: string) -> (prefix, chord: Chord, action: string, ok: bool) {
+	i := strings.last_index_byte(spec, '=')
+	if i <= 0 do return
+	trig := spec[:i]
+	action = spec[i + 1:]
+	if j := strings.index_byte(trig, '>'); j >= 0 {
+		m, k := parse_trigger(trig[:j]) or_return
+		prefix, trig = {m, k}, trig[j + 1:]
+	}
+	m, k := parse_trigger(trig) or_return
+	return prefix, {m, k}, action, true
 }
 
 mods_of :: proc(m: sdl.Keymod) -> u8 {

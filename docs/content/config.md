@@ -89,6 +89,9 @@ keybind = ctrl+shift+t=new_tab
 | `custom-shader-animation` | `true` | シェーダーの `iTime` を進め、フォーカス中は毎フレーム描く |
 | `inactive-pane-dim` | `0` | フォーカスのないペインを背景色に近づけて暗くする。`0`（しない）〜 `0.9`。同時入力の間は暗くしない |
 | `ambiguous-width` | `narrow` | `○` `※` `→` などの曖昧幅の文字を、1 マス（`narrow`）で表示するか 2 マス（`wide`）で表示するか。すでに画面にある文字の幅は変わらない（[Unicode と文字幅](#/unicode)） |
+| `dock-position` | `bottom` | [ドック](#/everyday)を出す場所: `bottom` / `top` / `left` / `right` |
+| `dock-size` | `0.3` | ドックの大きさ。ウィンドウに対する割合で 0.1〜0.8 |
+| `dock-command` | — | ドックで動かすコマンド。未指定ならシェル |
 | `season-effect` | `auto` | 季節の ASCII アニメーション。`off` / `auto` / `snow` / `christmas` / `sakura` / `fireflies` / `momiji` |
 | `season-effect-seconds` | `30` | 季節のアニメーションの長さ（秒）。`0` で止めない |
 
@@ -106,6 +109,8 @@ keybind = ctrl+shift+t=new_tab
 | `fetch-logo-size` | `30x14` | 画像ロゴの大きさ（セル）。幅 4〜200、高さ 2〜100 |
 | `fetch-logo-animate-seconds` | `30` | 動くロゴの再生秒数。`0` で無限 |
 | `restore-session` | `false` | 前回のタブ・分割・ディレクトリを起動時に自動で復元（`false` でも保存はされ、`Ctrl+Shift+Y` で戻せる） |
+| `follow-container` | `false` | コンテナの中のペインから分割やタブを開くと、同じコンテナに入る（[シェル統合](#/shell)が必要） |
+| `event-command` | — | フォルダの移動とペインの終了のたびに動かすコマンド（[日常の使い方](#/everyday)） |
 
 ## スクロールとクリップボード
 

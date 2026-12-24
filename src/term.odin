@@ -230,6 +230,8 @@ Term :: struct {
 	cursors_fg, cursors_bg:                                                                                     Cursor_Color,
 	unseen, vis_notify:                                                                                         bool, // nobody can see the pane; it wants to know (mode 2033)
 	contexts:                                                                                                   [dynamic]Context, // OSC 3008, outermost first
+	container:                                                                                                  string, // command into the container of OWN_CONTEXT (container.odin)
+	typed:                                                                                                      string, // sent once the shell reads its first line: earlier it would be echoed twice
 	paste_mime:                                                                                                 bool, // mode 5522
 	paste_pw:                                                                                                   string, // one-time password of the last paste (UI thread)
 	paste_primary:                                                                                              bool,
@@ -343,6 +345,8 @@ term_destroy :: proc(t: ^Term) {
 	delete(t.cursors)
 	for c in t.contexts do delete(c.id)
 	delete(t.contexts)
+	delete(t.container)
+	delete(t.typed)
 	delete(t.paste_pw)
 	clip_write_free(t.clip_write)
 	for r in t.clip_reqs do clip_request_free(r)
@@ -1528,6 +1532,7 @@ set_mode_private :: proc(t: ^Term, m: int, on: bool) {
 		t.alt_scroll = on
 	case 2004:
 		t.bracketed = on
+		if on && t.typed != "" {reply(t, t.typed); delete(t.typed); t.typed = ""}
 	case 2031:
 		t.color_notify = on
 	case 2033:

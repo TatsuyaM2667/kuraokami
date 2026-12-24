@@ -175,7 +175,7 @@ note_serve :: proc(n: ^Node, tab: int, q: ^Note) {
 	b := strings.builder_make(context.temp_allocator)
 	for r in clip_bytes(body, 8192) do if r == '\n' || (r >= ' ' && r != 0x7f) do strings.write_rune(&b, r)
 	body = strings.to_string(b)
-	watched := tab == app.cur && n == current_tab().focus && sdl.GetKeyboardFocus() == app.window
+	watched := n == current_tab().focus && sdl.GetKeyboardFocus() == app.window
 	if !watched do notice_add(n, fmt.tprintf("%s%s%s", title, ": " if body != "" else "", body))
 	if (q.occasion == 'u' && watched) || (q.occasion == 'i' && !t.unseen) do return
 	// A burst is fine (progress updates), a flood is not: five at once, then one a second.
@@ -277,7 +277,7 @@ notes_tick :: proc() {
 // UI thread, on every wake: everything the parsers left for it.
 requests_tick :: proc() {
 	notes_tick()
-	for tab, ti in app.tabs {
+	for tab, ti in all_tabs() {
 		leaves := make([dynamic]^Node, context.temp_allocator)
 		collect_leaves(tab.root, &leaves)
 		for n in leaves {

@@ -15,6 +15,8 @@ Palette_Kind :: enum u8 {
 	Shader,
 	Session,
 	Notice,
+	Setting,
+	Key,
 }
 
 Palette_Item :: struct {
@@ -23,6 +25,8 @@ Palette_Item :: struct {
 	action: Action,
 	arg:    int,
 	name:   string,
+	right:  string, // shown at the right edge
+	help:   string,
 }
 
 ACTION_LABELS := [Action]string {
@@ -84,14 +88,21 @@ ACTION_LABELS := [Action]string {
 	.Detach_Window     = "ウィンドウを閉じて裏で動かし続ける",
 	.Broadcast_Input   = "このタブの全ペインに同時に入力する / やめる",
 	.Toggle_Recording  = "このペインの録画を始める / 保存する",
+	.Toggle_Dock       = "ドック（どのタブでも見えるペイン）を出す / 隠す",
+	.Settings          = "設定を検索して変える",
+	.Edit_Keys         = "キー割り当てを変える",
 	.Unbind            = "",
 }
 
 palette_items :: proc() -> []Palette_Item {
 	items := make([dynamic]Palette_Item, context.temp_allocator)
+	#partial switch app.palette_mode {
+	case .Settings: setting_items(&items); return items[:]
+	case .Keys: key_items(&items); return items[:]
+	}
 	for a in Action {
 		if ACTION_LABELS[a] == "" do continue
-		append(&items, Palette_Item{label = ACTION_LABELS[a], kind = .Action, action = a})
+		append(&items, Palette_Item{label = ACTION_LABELS[a], kind = .Action, action = a, right = bind_label(a, 0)})
 	}
 	for tab, i in app.tabs {
 		append(
@@ -101,6 +112,7 @@ palette_items :: proc() -> []Palette_Item {
 				kind = .Action,
 				action = .Goto_Tab,
 				arg = i + 1,
+				right = bind_label(.Goto_Tab, i + 1),
 			},
 		)
 	}
@@ -116,7 +128,8 @@ palette_items :: proc() -> []Palette_Item {
 palette_match :: proc(it: Palette_Item, q: []rune) -> bool {
 	if len(q) == 0 do return true
 	hay := it.label
-	if it.kind == .Action do hay = fmt.tprintf("%s %v", it.label, it.action)
+	if it.kind == .Action || it.kind == .Key do hay = fmt.tprintf("%s %v", it.label, it.action)
+	if it.kind == .Setting do hay = fmt.tprintf("%s %s", it.label, it.help)
 	k := 0
 	for r in hay {
 		if k < len(q) && unicode.to_lower(r) == q[k] do k += 1
@@ -125,7 +138,7 @@ palette_match :: proc(it: Palette_Item, q: []rune) -> bool {
 }
 
 palette_filtered :: proc() -> []Palette_Item {
-	if app.renaming != nil || app.naming_worktree do return nil
+	if app.renaming != nil || app.naming_worktree || app.palette_mode == .Value || app.palette_mode == .Record do return nil
 	out := make([dynamic]Palette_Item, context.temp_allocator)
 	for it in palette_items() do if palette_match(it, app.palette_text[:]) do append(&out, it)
 	return out[:]
@@ -141,7 +154,7 @@ bind_label :: proc(a: Action, arg: int) -> string {
 
 palette_open :: proc() {
 	sessions_scan()
-	app.renaming, app.naming_worktree = nil, false
+	app.renaming, app.naming_worktree, app.palette_mode = nil, false, .Commands
 	app.palette_on = true
 	clear(&app.palette_text)
 	app.palette_sel = 0
@@ -150,7 +163,7 @@ palette_open :: proc() {
 }
 
 refresh_term_colors :: proc() {
-	for tab in app.tabs do for_leaves(tab.root, proc(n: ^Node, _: rawptr) {
+	for tab in all_tabs() do for_leaves(tab.root, proc(n: ^Node, _: rawptr) {
 			t := n.term
 			sync.mutex_lock(&t.mu)
 			before := color_scheme_report(t)
@@ -165,9 +178,13 @@ refresh_term_colors :: proc() {
 }
 
 palette_run :: proc(it: Palette_Item) {
+	#partial switch it.kind { // these lists stay open
+	case .Setting: setting_pick(it.arg); app.redraw = true; return
+	case .Key: key_pick(it.action, it.arg); app.redraw = true; return
+	}
 	app.palette_on = false
 	app.redraw = true
-	switch it.kind {
+	#partial switch it.kind {
 	case .Action:
 		run_action(Keybind{action = it.action, arg = it.arg})
 	case .Theme:
@@ -194,6 +211,9 @@ palette_run :: proc(it: Palette_Item) {
 }
 
 palette_key :: proc(e: sdl.KeyboardEvent) {
+	if app.palette_mode == .Record {record_key(e); app.redraw = true; return}
+	if app.palette_mode == .Value && (e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {setting_done(); app.redraw = true; return}
+	if app.palette_mode == .Value && e.key == sdl.K_ESCAPE {palette_leave_mode(); return}
 	items := palette_filtered()
 	if app.renaming != nil && (e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {rename_done(); app.redraw = true; return}
 	if app.naming_worktree && (e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {
@@ -214,12 +234,20 @@ palette_key :: proc(e: sdl.KeyboardEvent) {
 	case sdl.K_BACKSPACE:
 		if len(app.palette_text) > 0 do pop(&app.palette_text)
 		app.palette_sel = 0
+	case sdl.K_V:
+		if e.mod & sdl.KMOD_CTRL == {} do break
+		if p := sdl.GetClipboardText(); p != nil {
+			palette_text_input(string(cstring(p)))
+			sdl.free(p)
+		}
 	}
 	app.redraw = true
 }
 
 palette_text_input :: proc(text: string) {
-	for r in text do append(&app.palette_text, r if app.renaming != nil || app.naming_worktree else unicode.to_lower(r))
+	if app.palette_mode == .Record do return
+	as_typed := app.renaming != nil || app.naming_worktree || app.palette_mode == .Value
+	for r in text do if r >= ' ' do append(&app.palette_text, r if as_typed else unicode.to_lower(r))
 	app.palette_sel = 0
 	app.redraw = true
 }
@@ -236,30 +264,83 @@ palette_draw :: proc(w, h: int) {
 	y := f32(h) * 0.14 - slide
 	shown := min(len(items), 12)
 	box_bg := mix(cfg.bg, cfg.fg, 0.08)
-	quad(&ren.ov, x - 8, y - 8, x + bw + 8, y + f32((max(shown, 1) + 1) * ch) + 16, rgba(box_bg, 245))
+	footer := palette_footer(items)
+	entry := app.palette_mode == .Value || app.palette_mode == .Record // one thing to enter, no list
+	lines := 0 if entry else max(shown, 1)
+	bottom := y + f32((lines + 1) * ch) + 16
+	if footer[1] != "" do bottom += f32(3 * ch) + 8
+	quad(&ren.ov, x - 8, y - 8, x + bw + 8, bottom, rgba(box_bg, 245))
+	app.palette_box = {int(x) - 8, int(y) + ch + 8, int(bw) + 16, lines * ch}
 	query := utf8.runes_to_string(app.palette_text[:], context.temp_allocator)
 	draw_text(
 		&ren.ov,
 		x,
 		y,
-		truncate_cells(fmt.tprintf("%s %s%s▏", "タブの名前:" if app.renaming != nil else "新しいブランチの名前:" if app.naming_worktree else "❯", query, app.preedit), cols),
+		truncate_cells(fmt.tprintf("%s %s%s▏", palette_prompt(), query, app.preedit), cols),
 		cfg.fg,
 		box_bg,
 	)
 	y += f32(ch) + 8
 	// Keep the selection visible when it is beyond the first page.
 	first := max(0, app.palette_sel - shown + 1)
+	app.palette_first = first
 	for i in first ..< min(len(items), first + shown) {
 		it := items[i]
 		sel := i == app.palette_sel
 		bg := cfg.selection_bg if sel else box_bg
 		fg := cfg.selection_fg if sel && cfg.selection_fg != NO_COLOR else cfg.fg
-		keys := bind_label(it.action, it.arg) if it.kind == .Action else ""
-		label := truncate_cells(fmt.tprintf(" %s", it.label), cols - strings.rune_count(keys) - 2)
+		keys := truncate_cells(it.right, cols / 2)
+		label := truncate_cells(fmt.tprintf(" %s", it.label), cols - text_cells(keys) - 2)
 		quad(&ren.ov, x, y, x + bw, y + f32(ch), rgba(bg))
 		draw_text(&ren.ov, x, y, label, fg, bg)
-		if keys != "" do draw_text(&ren.ov, x + bw - f32((strings.rune_count(keys) + 1) * cw), y, keys, mix(fg, bg, 0.4), bg)
+		if keys != "" do draw_text(&ren.ov, x + bw - f32((text_cells(keys) + 1) * cw), y, keys, mix(fg, bg, 0.4), bg)
 		y += f32(ch)
 	}
-	if len(items) == 0 do draw_text(&ren.ov, x, y, " Enter で決定（空なら自動の名前に戻る）" if app.renaming != nil else " Enter で worktree とブランチを作り、エージェントを始める" if app.naming_worktree else " 該当なし", mix(cfg.fg, box_bg, 0.4), box_bg)
+	if len(items) == 0 && !entry do draw_text(&ren.ov, x, y, " Enter で決定（空なら自動の名前に戻る）" if app.renaming != nil else " Enter で worktree とブランチを作り、エージェントを始める" if app.naming_worktree else " 該当なし", mix(cfg.fg, box_bg, 0.4), box_bg)
+	if footer[1] == "" do return
+	y = f32(app.palette_box.y + app.palette_box.h + 8)
+	quad(&ren.ov, x, y - 4, x + bw, y - 3, rgba(mix(cfg.fg, box_bg, 0.8)))
+	// The help takes up to two lines, what the keys do is the third.
+	rest := footer[0]
+	for _ in 0 ..< 2 {
+		n, w := 0, 0
+		for r in rest {
+			if w + rune_width(r) > cols - 2 do break
+			w += rune_width(r)
+			n += utf8.rune_size(r)
+		}
+		draw_text(&ren.ov, x + f32(cw), y, rest[:n], mix(cfg.fg, box_bg, 0.15), box_bg)
+		rest = rest[n:]
+		y += f32(ch)
+	}
+	draw_text(&ren.ov, x + f32(cw), y, truncate_cells(footer[1], cols - 2), mix(cfg.fg, box_bg, 0.45), box_bg)
+}
+
+palette_prompt :: proc() -> string {
+	if app.renaming != nil do return "タブの名前:"
+	if app.naming_worktree do return "新しいブランチの名前:"
+	switch app.palette_mode {
+	case .Commands:
+	case .Settings: return "設定:"
+	case .Value: return fmt.tprintf("%s =", SETTINGS[app.setting].key)
+	case .Keys: return "キー割り当て:"
+	case .Record:
+		label := ACTION_LABELS[app.key_action]
+		return fmt.tprintf("「%s」のキー:", label if label != "" else action_name(app.key_action, app.key_arg))
+	}
+	return "❯"
+}
+
+// A press on a row of the list runs it. False: outside the list.
+palette_click :: proc(px, py: int) -> bool {
+	b := app.palette_box
+	if px < b.x || px >= b.x + b.w || py < b.y || py >= b.y + b.h do return false
+	items := palette_filtered()
+	i := app.palette_first + (py - b.y) / fonts.cell_h
+	if i < len(items) {
+		app.palette_sel = i
+		palette_run(items[i])
+	}
+	app.redraw = true
+	return true
 }

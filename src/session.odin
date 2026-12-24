@@ -40,7 +40,7 @@ collect_leaves :: proc(n: ^Node, out: ^[dynamic]^Node) {
 	collect_leaves(n.b, out)
 }
 
-write_tab :: proc(b: ^strings.Builder, tab: ^Tab) {
+write_tab :: proc(b: ^strings.Builder, tab: ^Tab, kind := "tab") {
 	write_node :: proc(b: ^strings.Builder, n: ^Node) {
 		if n.term != nil {
 			cwd := shell_cwd(n.term)
@@ -57,7 +57,7 @@ write_tab :: proc(b: ^strings.Builder, tab: ^Tab) {
 	focus := 0
 	for l, i in leaves do if l == tab.focus do focus = i
 	if tab.name != "" do fmt.sbprintf(b, "name %s\n", tab.name)
-	fmt.sbprintf(b, "tab %d\n", focus)
+	fmt.sbprintf(b, "%s %d\n", kind, focus)
 	write_node(b, tab.root)
 }
 
@@ -83,6 +83,7 @@ session_save :: proc() {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "kuraokami-session 1\nfont %v\nactive %d\n", app.font_pt, app.cur)
 	for tab in app.tabs do write_tab(&b, tab)
+	if app.dock != nil do write_tab(&b, app.dock, "dock")
 	text := strings.to_string(b)
 	if session_trivial(text) && !cfg.restore_session do return
 	path := session_path()
@@ -236,7 +237,7 @@ session_build :: proc(text: string) -> bool {
 			if pt, ok := strconv.parse_f32(f[1]); ok && base == 0 && pt >= 4 && pt <= 200 && pt != app.font_pt do set_font_size(pt)
 		case "active":
 			active, _ = strconv.parse_int(f[1])
-		case "tab":
+		case "tab", "dock":
 			focus, _ := strconv.parse_int(f[1])
 			root := parse_node(lines, &i)
 			if root == nil do continue
@@ -246,12 +247,14 @@ session_build :: proc(text: string) -> bool {
 			tab.root, tab.focus = root, leaves[clamp(focus, 0, len(leaves) - 1)]
 			tab.name = strings.clone(name)
 			name = ""
-			append(&app.tabs, tab)
+			if f[0] == "dock" && app.dock == nil do app.dock, app.dock_on = tab, true
+			else do append(&app.tabs, tab)
 		}
 	}
 	if len(app.tabs) == base do return false
 	app.cur = clamp(base + active, base, len(app.tabs) - 1)
 	app.tab_prev = -1
+	app.dock_focus = false
 	layout()
 	return true
 }

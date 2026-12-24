@@ -188,7 +188,7 @@ scrollbar_alpha :: proc(n: ^Node) -> f32 {
 // Milliseconds until a shown scrollbar starts to fade (anim_tick runs the fade itself), or -1.
 scrollbar_tick :: proc() -> i32 {
 	next := i32(-1)
-	if cfg.scrollbar do for_leaves(view_root(current_tab()), proc(n: ^Node, data: rawptr) {
+	if cfg.scrollbar do for_visible(proc(n: ^Node, data: rawptr) {
 			left := n.scroll_time + SCROLLBAR_HOLD - app.now
 			if n.scroll_time == 0 || left <= 0 do return
 			next := (^i32)(data)
@@ -218,7 +218,7 @@ draw_pane_extras :: proc(n: ^Node, focus: bool) {
 	frac := n.scroll_vis - f32(off)
 	first := first_abs(t)
 	running := t.cmd_running
-	recording, everywhere := t.rec != nil, current_tab().broadcast
+	recording, everywhere := t.rec != nil, (app.dock if app.dock_on && contains_leaf(app.dock.root, n) else front_tab()).broadcast
 	marks := make([dynamic]Mark, context.temp_allocator)
 	pinned: Mark
 	pin := false

@@ -183,7 +183,7 @@ agent_color :: proc(s: Agent_State) -> u32 {
 collect_agents :: proc() -> []Agent_Row {
 	Ctx :: struct {rows: ^[dynamic]Agent_Row, tab: int}
 	rows := make([dynamic]Agent_Row, context.temp_allocator)
-	for tab, ti in app.tabs {
+	for tab, ti in all_tabs() {
 		ctx := Ctx{&rows, ti}
 		for_leaves(tab.root, proc(n: ^Node, data: rawptr) {
 			ctx := (^Ctx)(data)
@@ -218,13 +218,13 @@ agent_sidebar_w :: proc() -> int {
 // Returns ms until the next re-check (idle detection needs time to pass), or -1.
 agent_tick :: proc() -> i32 {
 	rows := collect_agents()
-	for tab in app.tabs do tab.agent_state = .None
+	for tab in all_tabs() do tab.agent_state = .None
 	urgency := [Agent_State]int{.None = 0, .Done = 1, .Idle = 2, .Working = 3, .Blocked = 4}
 	active := 0
 	working := false
 	focused_win := sdl.GetKeyboardFocus() == app.window
 	for r in rows {
-		tab := app.tabs[r.tab]
+		tab := all_tabs()[r.tab]
 		if urgency[r.state] > urgency[tab.agent_state] {
 			tab.agent_state = r.state
 			tab.agent_kind, tab.agent_initial = agent_kind(r.name)
@@ -240,7 +240,7 @@ agent_tick :: proc() -> i32 {
 		}
 		if r.state == .Blocked do r.node.splash = 0 // never cover a question
 		if r.state == .Working do t.agent.work_since = app.now
-		seen := focused_win && r.tab == app.cur
+		seen := focused_win && on_screen(r.tab)
 		watched := seen && current_tab().focus == r.node
 		if r.state == .Blocked && !watched do notice_add(r.node, fmt.tprintf("%s が入力を待っています（%s）", r.name, r.folder))
 		if prev == .Working && r.state == .Idle && !watched && app.now - t.agent.work_since >= 8 do notice_add(r.node, fmt.tprintf("%s の応答が終わりました（%s）", r.name, r.folder))
@@ -248,10 +248,10 @@ agent_tick :: proc() -> i32 {
 		if seen || !cfg.agent_notify || app.now - app.last_notify < 1 do continue
 		loc := r.detail if r.detail != "" else r.folder
 		if r.state == .Blocked {
-			notify(fmt.tprintf("%s: 入力を待っています", r.name), fmt.tprintf("タブ %d · %s", r.tab + 1, loc))
+			notify(fmt.tprintf("%s: 入力を待っています", r.name), fmt.tprintf("%s · %s", tab_label(r.tab), loc))
 			app.last_notify = app.now
 		} else if prev == .Working && r.state == .Idle && app.now - t.agent.work_since >= 8 {
-			notify(fmt.tprintf("%s: 応答が終わりました", r.name), fmt.tprintf("タブ %d · %s", r.tab + 1, loc))
+			notify(fmt.tprintf("%s: 応答が終わりました", r.name), fmt.tprintf("%s · %s", tab_label(r.tab), loc))
 			app.last_notify = app.now
 		}
 	}
@@ -327,7 +327,7 @@ draw_agent_sidebar :: proc(w, h: int) {
 		}
 		row_h := base_h + (uh + 2 if extra != "" else 0) + (6 if r.progress.state != .None && !folded else 0)
 		if y + row_h > f32(h) do break
-		current := r.tab == app.cur && current_tab().focus == r.node
+		current := current_tab().focus == r.node
 		hover := mx < sw && my >= y && my < y + row_h
 		if current || hover do rounded_rect(&ren.ov, 6, y, sw - 8, y + row_h - 4, 8, alpha(cfg.fg, 0.12 if current else 0.07))
 		dot := agent_color(r.state)
@@ -373,7 +373,7 @@ draw_agent_sidebar :: proc(w, h: int) {
 draw_ports :: proc(sw, y0, h: f32) {
 	y, uh, cw := y0, f32(fonts.ui_h), f32(fonts.cell_w)
 	first := true
-	for tab, ti in app.tabs {
+	for tab, ti in all_tabs() {
 		leaves := make([dynamic]^Node, context.temp_allocator)
 		collect_leaves(tab.root, &leaves)
 		for n in leaves {
@@ -389,7 +389,7 @@ draw_ports :: proc(sw, y0, h: f32) {
 			if n.place.kind != .Here && p == "" do pw = min(ui_text_width(place_text(&n.place)) + cw, sw * 0.45)
 			if n.place.kind != .Here && p == "" do draw_place(&ren.ov, sw - pw - cw, y + 3, &n.place, pw)
 			else do draw_ui_text(&ren.ov, sw - pw - cw, y + 3, p, fade(cfg.palette[6], 0.95))
-			draw_ui_text(&ren.ov, cw * 2, y + 3, ui_truncate(fmt.tprintf("タブ %d · %s", ti + 1, tab_title(tab)), sw - cw * 4 - pw), fade(cfg.fg, 0.8))
+			draw_ui_text(&ren.ov, cw * 2, y + 3, ui_truncate(fmt.tprintf("%s · %s", tab_label(ti), tab_title(tab)), sw - cw * 4 - pw), fade(cfg.fg, 0.8))
 			append(&app.agent_hits, Agent_Hit{y, y + uh + 8, ti, n})
 			y += uh + 8
 		}
@@ -400,8 +400,8 @@ agent_row_sub :: proc(r: Agent_Row) -> string {
 	mins := int(r.elapsed / 60)
 	age := fmt.tprintf("%d分", mins) if mins > 0 else fmt.tprintf("%d秒", int(r.elapsed))
 	loc := r.detail if r.detail != "" else r.folder
-	if loc == "" do return fmt.tprintf("タブ %d · %s", r.tab + 1, age)
-	return fmt.tprintf("タブ %d · %s · %s", r.tab + 1, loc, age)
+	if loc == "" do return fmt.tprintf("%s · %s", tab_label(r.tab), age)
+	return fmt.tprintf("%s · %s · %s", tab_label(r.tab), loc, age)
 }
 
 Agent_Hit :: struct {
@@ -419,7 +419,7 @@ agent_sidebar_click :: proc(px, py: int) -> bool {
 		return true
 	}
 	for hit in app.agent_hits {
-		if f32(py) >= hit.y0 && f32(py) < hit.y1 && hit.tab < len(app.tabs) && contains_leaf(app.tabs[hit.tab].root, hit.node) {
+		if f32(py) >= hit.y0 && f32(py) < hit.y1 && hit.tab < len(all_tabs()) && contains_leaf(all_tabs()[hit.tab].root, hit.node) {
 			focus_pane(hit.tab, hit.node)
 			break
 		}
@@ -428,8 +428,9 @@ agent_sidebar_click :: proc(px, py: int) -> bool {
 }
 
 focus_pane :: proc(tab: int, n: ^Node) {
-	switch_tab(tab)
-	app.tabs[tab].focus = n
+	if tab < len(app.tabs) do switch_tab(tab)
+	else do app.dock_on = true
+	focus_node(n)
 	layout() // a zoomed pane only stays zoomed while it has the focus
 }
 
@@ -461,7 +462,7 @@ ctl_enqueue :: proc(fd: i32, payload: []u8) {
 
 find_pane :: proc(id: int) -> (^Node, int) {
 	Find :: struct {id: int, n: ^Node}
-	for tab, ti in app.tabs {
+	for tab, ti in all_tabs() {
 		f := Find{id, nil}
 		for_leaves(tab.root, proc(n: ^Node, data: rawptr) {
 			f := (^Find)(data)
@@ -520,6 +521,7 @@ USAGE_CTL :: `usage: kuraokami ctl <command>
   new-tab [command...]       open a tab (optionally running a command); prints its id
   focus <id>                 switch to a pane
   split <id> right|down [command...]   split a pane (optionally running a command); prints the new id
+  dock [command...]          open the dock (optionally running a command) or show it; prints its id
   tile                       gather all running agents into one tab, tiled as a grid
   zoom <id>                  blow a pane up to the whole tab / back
   wait <id> <state> [secs]   block until the pane reaches a state (default 600 s)
@@ -540,15 +542,15 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 	case "list":
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, "id\ttab\tstate\tagent\tcwd\ttitle\n")
-		Ctx :: struct {b: ^strings.Builder, tab: int}
-		for tab, ti in app.tabs {
-			ctx := Ctx{&b, ti + 1}
+		Ctx :: struct {b: ^strings.Builder, tab: string}
+		for tab, ti in all_tabs() {
+			ctx := Ctx{&b, "dock" if tab == app.dock else fmt.tprint(ti + 1)}
 			for_leaves(tab.root, proc(n: ^Node, data: rawptr) {
 				ctx := (^Ctx)(data)
 				t := n.term
 				sync.mutex_lock(&t.mu)
 				defer sync.mutex_unlock(&t.mu)
-				fmt.sbprintf(ctx.b, "%d\t%d\t%s\t%s\t%s\t%s\n", t.pane_id, ctx.tab, AGENT_STATE_NAMES[agent_state(t)], t.agent.name, t.cwd, t.title)
+				fmt.sbprintf(ctx.b, "%d\t%s\t%s\t%s\t%s\t%s\n", t.pane_id, ctx.tab, AGENT_STATE_NAMES[agent_state(t)], t.agent.name, t.cwd, t.title)
 			}, &ctx)
 		}
 		return strings.to_string(b), false
@@ -614,9 +616,15 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		if n == nil do return err, false
 		if len(a) < 3 || (a[2] != "right" && a[2] != "down") do return "error: direction must be right or down\n", false
 		argv: []string = a[3:] if len(a) > 3 else nil
-		t := split_leaf(app.tabs[tab], n, a[2] == "right", argv)
+		t := split_leaf(all_tabs()[tab], n, a[2] == "right", argv)
 		if t == nil do return "error: could not start\n", false
 		return fmt.tprintf("%d\n", t.pane_id), false
+	case "dock":
+		if app.dock != nil && len(a) > 1 do return "error: the dock is already open\n", false
+		if app.dock == nil && dock_open(a[1:] if len(a) > 1 else nil) == nil do return "error: could not start\n", false
+		app.dock_on = true
+		layout()
+		return fmt.tprintf("%d\n", app.dock.focus.term.pane_id), false
 	case "tile":
 		agents_tile()
 		return "ok\n", false
@@ -624,7 +632,7 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		n, tab, err := pane(a)
 		if n == nil do return err, false
 		focus_pane(tab, n)
-		toggle_zoom(app.tabs[tab])
+		toggle_zoom(all_tabs()[tab])
 		return "ok\n", false
 	case "wait":
 		n, _, err := pane(a)

@@ -59,7 +59,7 @@ ports_busy: bool // atomic
 pane_info_tick :: proc() {
 	if !agent_sidebar_visible() || sidebar_folded() || app.quick_hidden do return
 	leaves := make([dynamic]^Node, context.temp_allocator)
-	for tab in app.tabs do collect_leaves(tab.root, &leaves)
+	for tab in all_tabs() do collect_leaves(tab.root, &leaves)
 	if app.now - app.branch_time >= BRANCH_EVERY {
 		app.branch_time = app.now
 		for n in leaves {
@@ -137,7 +137,7 @@ next_unread :: proc() {
 	best: ^Node
 	best_tab := 0
 	rank := max(f64)
-	for tab, i in app.tabs {
+	for tab, i in all_tabs() {
 		leaves := make([dynamic]^Node, context.temp_allocator)
 		collect_leaves(tab.root, &leaves)
 		for n in leaves {
@@ -153,7 +153,7 @@ next_unread :: proc() {
 
 unread_count :: proc() -> int {
 	c := 0
-	for tab in app.tabs do for_leaves(tab.root, proc(n: ^Node, data: rawptr) {if n.unread != 0 do (^int)(data)^ += 1}, &c)
+	for tab in all_tabs() do for_leaves(tab.root, proc(n: ^Node, data: rawptr) {if n.unread != 0 do (^int)(data)^ += 1}, &c)
 	return c
 }
 

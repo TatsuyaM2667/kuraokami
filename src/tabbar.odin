@@ -65,7 +65,7 @@ tab_busy :: proc(tab: ^Tab) -> bool {
 // Close every other tab, or those to the right. Tabs with a running program stay: reopening brings back
 // the folder, not the program.
 close_tabs :: proc(right_only: bool) {
-	keep := current_tab()
+	keep := front_tab()
 	closed, busy := 0, 0
 	for i := len(app.tabs) - 1; i >= 0; i -= 1 {
 		if app.tabs[i] == keep {
@@ -89,7 +89,7 @@ sort_tabs :: proc() {
 		tab: ^Tab,
 		cwd: string,
 	}
-	cur := current_tab()
+	cur := front_tab()
 	keys := make([dynamic]Key, context.temp_allocator)
 	for tab in app.tabs do append(&keys, Key{tab, shell_cwd(tab.focus.term)})
 	slice.stable_sort_by(keys[:], proc(a, b: Key) -> bool {return a.cwd < b.cwd})
@@ -103,7 +103,7 @@ sort_tabs :: proc() {
 
 rename_open :: proc() {
 	palette_open()
-	app.renaming = current_tab()
+	app.renaming = front_tab()
 	for r in app.renaming.name do append(&app.palette_text, r)
 }
 

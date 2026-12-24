@@ -19,7 +19,7 @@ window_detach :: proc() -> bool {
 
 // A program runs in some pane, or an agent has not finished.
 window_busy :: proc() -> bool {
-	for tab in app.tabs do if tab_busy(tab) do return true
+	for tab in all_tabs() do if tab_busy(tab) do return true
 	return false
 }
 
