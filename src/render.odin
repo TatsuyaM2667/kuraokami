@@ -60,6 +60,7 @@ Renderer :: struct {
 	ox:                 f32, // horizontal translation (tab slide animation)
 	// custom shader post-processing
 	post:               u32,
+	post_events:        bool, // the shader looks at the bell or at commands
 	fbo, fbo_tex:       u32,
 	fbo_w, fbo_h:       int,
 	frame:              i32,
@@ -396,6 +397,11 @@ uniform vec4 iPreviousCursor;
 uniform vec4 iCurrentCursorColor;
 uniform vec4 iPreviousCursorColor;
 uniform float iTimeCursorChange;
+uniform float iTimeBell;
+uniform float iTimeCommandStart;
+uniform float iTimeCommandEnd;
+uniform int iCommandRunning;
+uniform int iCommandStatus;
 out vec4 _kuraokami_out;
 `
 
@@ -447,6 +453,8 @@ post_shader_load :: proc(spec: string) -> string {
 	prog, ok := gl.load_shaders_source(glsl(POST_VS), glsl(fs))
 	if !ok do return "custom shader failed to compile"
 	ren.post = prog
+	ren.post_events = false
+	for name in ([?]cstring{"iTimeBell", "iTimeCommandStart", "iTimeCommandEnd"}) do ren.post_events |= gl.GetUniformLocation(prog, name) >= 0
 	return ""
 }
 
@@ -888,10 +896,11 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			if needs_shape {
 				for sg in shape_run(face, cps[:], cmap[:]) {
 					cx := start + int(sg.cell)
+					g := get_glyph(face, sg.gid)
 					glyph_at(
 						&ren.fg,
-						get_glyph(face, sg.gid),
-						f32(r.x + cx * cw) + sg.x,
+						g,
+						f32(r.x + cx * cw) + sg.x + (narrow_shift(g) if line[cx].wide == 1 else 0),
 						baseline - sg.y,
 						rgba(paint[cx].fg),
 					)
@@ -899,10 +908,11 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			} else {
 				for cp, k in cps {
 					cx := start + int(cmap[k])
+					g := get_glyph(face, kf_glyph_index(fonts.faces[face], cp))
 					glyph_at(
 						&ren.fg,
-						get_glyph(face, kf_glyph_index(fonts.faces[face], cp)),
-						f32(r.x + cx * cw),
+						g,
+						f32(r.x + cx * cw) + (narrow_shift(g) if line[cx].wide == 1 else 0),
 						baseline,
 						rgba(paint[cx].fg),
 					)
@@ -947,6 +957,12 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 		sync.mutex_unlock(&t.mu)
 	} else do flush(&ren.fg, fonts.atlas)
 	flush(&ren.ov, fonts.atlas)
+}
+
+// Centers a one-cell glyph in two cells (ambiguous-width = wide with a Western font).
+narrow_shift :: proc(g: Glyph) -> f32 {
+	cw := f32(fonts.cell_w)
+	return (2 * cw - g.adv) / 2 if g.adv > 0 && g.adv < cw * 1.25 else 0
 }
 
 // kind: 1 block, 2 bar, 3 underline.
@@ -1091,6 +1107,9 @@ Post_Uniforms :: struct {
 	cursor_color:  u32,
 	cursor_change: f32,
 	mouse:         [2]f32,
+	bell, cmd_start, cmd_end: f32, // of the focused pane, on the clock of `time`
+	cmd_running:   bool,
+	cmd_status:    int,
 }
 
 // Run the custom shader over the offscreen frame into the window.
@@ -1146,6 +1165,11 @@ frame_post :: proc(u: Post_Uniforms) {
 		1,
 	)
 	gl.Uniform1f(gl.GetUniformLocation(p, "iTimeCursorChange"), u.cursor_change)
+	gl.Uniform1f(gl.GetUniformLocation(p, "iTimeBell"), u.bell)
+	gl.Uniform1f(gl.GetUniformLocation(p, "iTimeCommandStart"), u.cmd_start)
+	gl.Uniform1f(gl.GetUniformLocation(p, "iTimeCommandEnd"), u.cmd_end)
+	gl.Uniform1i(gl.GetUniformLocation(p, "iCommandRunning"), i32(u.cmd_running))
+	gl.Uniform1i(gl.GetUniformLocation(p, "iCommandStatus"), i32(u.cmd_status))
 	gl.BindVertexArray(ren.vao)
 	gl.DrawArrays(gl.TRIANGLES, 0, 3)
 	gl.Enable(gl.BLEND)
@@ -1205,6 +1229,21 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 	float pulse = 1.0 + 0.6 * exp(-since * 6.0);
 	float glow = exp(-d / (iCurrentCursor.w * 1.6 * pulse)) * 0.35;
 	fragColor = vec4(term.rgb + iCurrentCursorColor.rgb * glow, term.a);
+}`,
+	},
+	{
+		"signals",
+		`
+// Shakes on the bell; the edge lights up red after a failed command, green after one that took 3 seconds or more.
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+	float bell = exp(-max(iTime - iTimeBell, 0.0) * 8.0);
+	vec2 shake = vec2(sin(iTime * 95.0), cos(iTime * 80.0)) * bell * 6.0;
+	vec4 term = texture(iChannel0, clamp((fragCoord + shake) / iResolution.xy, 0.0, 1.0));
+	float edge = min(min(fragCoord.x, iResolution.x - fragCoord.x), min(fragCoord.y, iResolution.y - fragCoord.y));
+	float light = exp(-max(iTime - iTimeCommandEnd, 0.0) * 3.0) * exp(-edge / 28.0) * 0.8;
+	bool failed = iCommandStatus != 0;
+	if (iCommandRunning != 0 || (!failed && iTimeCommandEnd - iTimeCommandStart < 3.0)) light = 0.0;
+	fragColor = vec4(mix(term.rgb, failed ? vec3(1.0, 0.3, 0.35) : vec3(0.35, 0.95, 0.55), light), max(term.a, light));
 }`,
 	},
 }

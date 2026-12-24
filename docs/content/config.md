@@ -85,8 +85,10 @@ keybind = ctrl+shift+t=new_tab
 | `cursor-trail` | `true` | カーソルの移動アニメーションと残像 |
 | `smooth-scroll` | `true` | なめらかスクロール |
 | `visual-bell` | `true` | ベルで画面を光らせる |
-| `custom-shader` | — | `builtin:crt` / `builtin:aurora` / `builtin:cursor-glow` / GLSL ファイルのパス |
+| `custom-shader` | — | `builtin:crt` / `builtin:aurora` / `builtin:cursor-glow` / `builtin:signals` / GLSL ファイルのパス |
 | `custom-shader-animation` | `true` | シェーダーの `iTime` を進め、フォーカス中は毎フレーム描く |
+| `inactive-pane-dim` | `0` | フォーカスのないペインを背景色に近づけて暗くする。`0`（しない）〜 `0.9`。同時入力の間は暗くしない |
+| `ambiguous-width` | `narrow` | `○` `※` `→` などの曖昧幅の文字を、1 マス（`narrow`）で表示するか 2 マス（`wide`）で表示するか。すでに画面にある文字の幅は変わらない（[Unicode と文字幅](#/unicode)） |
 | `season-effect` | `auto` | 季節の ASCII アニメーション。`off` / `auto` / `snow` / `christmas` / `sakura` / `fireflies` / `momiji` |
 | `season-effect-seconds` | `30` | 季節のアニメーションの長さ（秒）。`0` で止めない |
 

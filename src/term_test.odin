@@ -548,6 +548,18 @@ test_rune_width_table :: proc(tt: ^testing.T) {
 		testing.expectf(tt, false, "width of U+%04X: table %d, ranges %d", r, rune_width(r), rune_width_slow(r))
 		return
 	}
+	// ambiguous-width = wide, in a table of its own: the other tests run at the same time.
+	table: [0x10000 / 4]u8
+	bmp_width_build(&table, true)
+	for r in rune(0) ..< 0x10000 {
+		w := int(table[r >> 2] >> (u32(r & 3) * 2) & 3)
+		n := rune_width(r)
+		if w != n && !(n == 1 && w == 2) {testing.expectf(tt, false, "U+%04X: %d and %d cells", r, n, w); return}
+	}
+	for r in "○※①→αж°×…" do testing.expectf(tt, rune_width_slow(r, true) == 2 && rune_width_slow(r) == 1, "%v is ambiguous", r)
+	for r in "a─█\ue0b0\u00ad~❯" do testing.expectf(tt, rune_width_slow(r, true) == 1, "%v stays narrow", r)
+	testing.expect(tt, rune_width_slow(0x0301, true) == 0 && rune_width_slow('日', true) == 2)
+	for e, i in AMBIGUOUS do testing.expect(tt, e[0] <= e[1] && (i == 0 || AMBIGUOUS[i - 1][1] < e[0]))
 }
 
 @(test)

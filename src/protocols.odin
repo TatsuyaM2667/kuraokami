@@ -14,7 +14,7 @@ import "core:unicode/utf8"
 import sdl "vendor:sdl3"
 
 // Newer terminal protocols that need more than a line in the parser: extra cursors (kitty), typed clipboard
-// (OSC 5522), "who is in control" contexts (OSC 3008) and visibility reports (mode 2033). OSC 99 is in notes.odin.
+// (OSC 5522), "who is in control" contexts (OSC 3008), visibility and size reports (modes 2033, 2048) and mouse pointer shapes (OSC 22). OSC 99 is in notes.odin.
 
 // ---------- extra cursors: CSI > SHAPE ; TYPE : COORDS ; ... SP q ----------
 
@@ -620,4 +620,132 @@ paste_clipboard :: proc(primary: bool) {
 		paste(fmt.tprintf("%s ", shell_quote(name)))
 		return
 	}
+}
+
+// ---------- size: mode 2048 ----------
+
+// Caller holds t.mu. The terminal and the tty already have the new size.
+size_report :: proc(t: ^Term) -> string {
+	s := size_now(t)
+	t.size_told = s
+	return fmt.tprintf("\x1b[48;%d;%d;%d;%dt", s[0], s[1], s[2], s[3])
+}
+
+size_now :: proc(t: ^Term) -> [4]int {return {t.rows, t.cols, t.rows * t.cell_h, t.cols * t.cell_w}}
+
+// ---------- mouse pointer shapes: OSC 22 (kitty; names from CSS) ----------
+
+POINTER_STACK :: 16
+
+// The system has no cursor for some of them (grab, zoom, help, ...): those show the closest one.
+@(rodata)
+POINTERS := [?]struct {
+	name:   string,
+	cursor: sdl.SystemCursor,
+} {
+	{"default", .DEFAULT}, {"text", .TEXT}, {"vertical-text", .TEXT}, {"pointer", .POINTER}, {"alias", .POINTER},
+	{"help", .DEFAULT}, {"copy", .DEFAULT}, {"wait", .WAIT}, {"progress", .PROGRESS}, {"crosshair", .CROSSHAIR},
+	{"cell", .CROSSHAIR}, {"zoom-in", .CROSSHAIR}, {"zoom-out", .CROSSHAIR}, {"move", .MOVE}, {"grab", .MOVE},
+	{"grabbing", .MOVE}, {"not-allowed", .NOT_ALLOWED}, {"no-drop", .NOT_ALLOWED}, {"ew-resize", .EW_RESIZE},
+	{"ns-resize", .NS_RESIZE}, {"nwse-resize", .NWSE_RESIZE}, {"nesw-resize", .NESW_RESIZE}, {"n-resize", .N_RESIZE},
+	{"e-resize", .E_RESIZE}, {"s-resize", .S_RESIZE}, {"w-resize", .W_RESIZE}, {"ne-resize", .NE_RESIZE},
+	{"nw-resize", .NW_RESIZE}, {"se-resize", .SE_RESIZE}, {"sw-resize", .SW_RESIZE},
+}
+
+// X11 names, which programs written for xterm send.
+@(rodata)
+POINTER_ALIASES := [?][2]string {
+	{"left_ptr", "default"}, {"arrow", "default"}, {"xterm", "text"}, {"ibeam", "text"}, {"hand", "pointer"},
+	{"hand1", "pointer"}, {"hand2", "pointer"}, {"watch", "wait"}, {"left_ptr_watch", "progress"},
+	{"question_arrow", "help"}, {"cross", "crosshair"}, {"tcross", "crosshair"}, {"fleur", "move"},
+	{"sb_h_double_arrow", "ew-resize"}, {"sb_v_double_arrow", "ns-resize"},
+}
+
+// Index into POINTERS + 1; 0 = no such shape.
+pointer_find :: proc(name: string) -> u8 {
+	name := name
+	for a in POINTER_ALIASES do if a[0] == name do name = a[1]
+	for p, i in POINTERS do if p.name == name do return u8(i + 1)
+	return 0
+}
+
+// Shape the program wants now, 0 = the usual one. Caller holds t.mu.
+pointer_shape :: proc(t: ^Term) -> u8 {
+	s := int(t.use_alt)
+	return t.pointers[s][t.pointer_depth[s] - 1] if t.pointer_depth[s] > 0 else 0
+}
+
+// "name" or "=name" sets, ">a,b" pushes, "<" pops, "?a,b" asks. Caller holds t.mu.
+pointer_command :: proc(t: ^Term, rest: string) {
+	op, names := u8('='), rest
+	if rest != "" && strings.contains_rune("=<>?", rune(rest[0])) do op, names = rest[0], rest[1:]
+	stack, depth := &t.pointers[int(t.use_alt)], &t.pointer_depth[int(t.use_alt)]
+	push :: proc(stack: ^[POINTER_STACK]u8, depth: ^int, shape: u8) {
+		if depth^ == len(stack) {
+			copy(stack[:], stack[1:])
+			depth^ -= 1
+		}
+		stack[depth^] = shape
+		depth^ += 1
+	}
+	if op == '<' {
+		depth^ = max(depth^ - 1, 0)
+		return
+	}
+	if op == '=' {
+		shape := pointer_find(names)
+		if shape == 0 && names != "" do return
+		if depth^ > 0 do stack[depth^ - 1] = shape
+		else if shape != 0 do push(stack, depth, shape)
+		return
+	}
+	b := strings.builder_make(context.temp_allocator)
+	n := 0
+	for name in strings.split_iterator(&names, ",") {
+		n += 1
+		if n > 64 do break
+		if op == '>' {push(stack, depth, pointer_find(name)); continue} // unknown ones too: a pop will follow
+		if n > 1 do strings.write_byte(&b, ',')
+		switch name {
+		case "__current__":
+			cur := pointer_shape(t)
+			strings.write_string(&b, POINTERS[cur - 1].name if cur != 0 else "0")
+		case "__default__", "__grabbed__": strings.write_string(&b, "text")
+		case: strings.write_string(&b, "1" if pointer_find(name) != 0 else "0")
+		}
+	}
+	if op == '?' do reply(t, fmt.tprintf("\x1b]22;%s\x1b\\", strings.to_string(b)))
+}
+
+// A program changed the shape while the mouse was still.
+pointer_refresh :: proc() {
+	if len(app.tabs) == 0 || app.selecting || app.drag != nil || app.sb_drag != nil do return
+	px, py := int(app.mouse_px[0]), int(app.mouse_px[1])
+	n := pane_at(px, py)
+	if n == nil do return
+	sync.mutex_lock(&n.term.mu)
+	same := pointer_shape(n.term) == app.pointer
+	sync.mutex_unlock(&n.term.mu)
+	if !same do pointer_update(px, py)
+}
+
+// The pointer over the panes, at window position px, py.
+pointer_update :: proc(px, py: int) {
+	n := pane_at(px, py)
+	if n == nil do return
+	if d := divider_at(view_root(current_tab()), px, py); d != nil {
+		app.pointer = 0
+		_ = sdl.SetCursor(app.cursor_ew if d.vertical else app.cursor_ns)
+		return
+	}
+	sync.mutex_lock(&n.term.mu)
+	app.pointer = pointer_shape(n.term)
+	sync.mutex_unlock(&n.term.mu)
+	cursor := app.cursor_default
+	if app.pointer != 0 {
+		id := POINTERS[app.pointer - 1].cursor
+		if app.cursors[id] == nil do app.cursors[id] = sdl.CreateSystemCursor(id)
+		if app.cursors[id] != nil do cursor = app.cursors[id]
+	}
+	_ = sdl.SetCursor(cursor)
 }

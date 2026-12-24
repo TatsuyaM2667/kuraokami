@@ -14,6 +14,8 @@
 | [A parser for DEC's ANSI-compatible video terminals](https://vt100.net/emu/dec_ansi_parser) | Paul Williams による状態機械。kuraokami のパーサの土台 |
 | [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) | 画像の送信と配置 |
 | [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) | 曖昧さのないキー入力 |
+| [Mouse pointer shapes](https://sw.kovidgoyal.net/kitty/pointer-shapes/) | マウスポインタの形（OSC 22） |
+| [In-band window resize](https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83) | 大きさの通知（mode 2048） |
 | [Synchronized output](https://gist.github.com/christianparpart/d8a62cc1ab659194337d73e399004036) | mode 2026 |
 | [OSC 8 hyperlinks](https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda) | ターミナルのリンク |
 | [Semantic prompts (OSC 133)](https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md) | シェル統合の印 |

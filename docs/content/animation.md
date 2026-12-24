@@ -139,6 +139,7 @@ custom-shader-animation = true     # iTime を進めて毎フレーム描く（�
 | `builtin:crt` | ブラウン管風。画面のゆがみ、色収差、走査線、四隅を暗くする、かすかなちらつき |
 | `builtin:aurora` | **背景の部分にだけ**オーロラが流れる。文字には重ならない |
 | `builtin:cursor-glow` | カーソルの周りがほのかに光り、移動した瞬間にふわっと強くなる |
+| `builtin:signals` | ベルで画面が揺れる。コマンドが失敗すると縁が赤く、3 秒以上かかって成功すると緑に光る |
 
 コマンドパレットで「シェーダー」と打つと、その場で切り替えて試せます。
 
@@ -167,6 +168,22 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
 | `iCurrentCursor` / `iPreviousCursor` | `vec4` | カーソルの位置と大きさ `(x, y, 幅, 高さ)` |
 | `iCurrentCursorColor` / `iPreviousCursorColor` | `vec4` | カーソルの色 |
 | `iTimeCursorChange` | `float` | カーソルが最後に動いた時刻 |
+| `iTimeBell` | `float` | 最後にベルが鳴った時刻 |
+| `iTimeCommandStart` / `iTimeCommandEnd` | `float` | 最後にコマンドが始まった時刻 / 終わった時刻 |
+| `iCommandRunning` | `int` | コマンドの実行中は 1 |
+| `iCommandStatus` | `int` | 最後に終わったコマンドの終了コード（0 = 成功） |
+
+最後の 5 つは kuraokami 独自で、**フォーカスのあるペイン**の値です。コマンドの値には [シェル統合](#/shell) が必要です。時刻は `iTime` と同じ時計なので、`iTime - iTimeBell` で「鳴ってから何秒か」が分かります。まだ一度も起きていなければ、とても大きな値になります。
+
+```glsl title="ベルで一瞬明るくする"
+void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+    vec4 term = texture(iChannel0, fragCoord / iResolution.xy);
+    float flash = exp(-(iTime - iTimeBell) * 8.0);
+    fragColor = vec4(term.rgb + 0.3 * flash, term.a);
+}
+```
+
+時刻の 3 つのどれかを使うシェーダーは、ベルやコマンドの後の 2 秒間だけ、フォーカスがなくても毎フレーム描きます。`custom-shader-animation = false` でも同じなので、合図だけに反応するシェーダーは、普段の電力を使わずに済みます。
 
 > [!PITFALL]
 > 出力のアルファ（`fragColor.a`）は `term.a` をそのまま返してください。ここを `1.0` にすると、ウィンドウの透明度が失われます。

@@ -72,6 +72,8 @@ App :: struct {
 	mouse_px:                                           [2]f32,
 	drag:                                               ^Node, // split divider being dragged
 	cursor_default, cursor_ew, cursor_ns, cursor_arrow: ^sdl.Cursor,
+	cursors:                                            [sdl.SystemCursor]^sdl.Cursor, // for OSC 22, made when first needed
+	pointer:                                            u8, // shape shown over the panes (index into POINTERS + 1)
 	// search
 	search_on:                                          bool,
 	search_text:                                        [dynamic]rune,
@@ -502,6 +504,10 @@ layout_node :: proc(n: ^Node, r: Rect) {
 			if app.hints.term == t do hints_close() // its positions are gone
 			n.scroll_vis = 0
 		}
+		sync.mutex_lock(&t.mu)
+		report := size_report(t) if t.size_notify && t.size_told != size_now(t) else ""
+		sync.mutex_unlock(&t.mu)
+		if report != "" do pty_write(t, transmute([]u8)report)
 		return
 	}
 	if n.vertical {
@@ -555,6 +561,7 @@ apply_config :: proc() {
 	refresh_term_colors()
 	background_load()
 	blur_ok := window_blur(app.window, cfg.background_blur)
+	ambiguous_width_set(cfg.ambiguous_wide)
 	if e := post_shader_load(cfg.custom_shader); e != "" do show_toast(e)
 	else if len(errs) > 0 do show_toast(fmt.tprintf("config: %s", strings.join(errs, " / ", context.temp_allocator)))
 	else if !blur_ok do show_toast("background-blur はこの環境では使えません")
@@ -658,6 +665,7 @@ anim_tick :: proc(dt: f64) -> bool {
 		if app.toast != "" && app.now - app.toast_time < 4.5 && app.now - app.toast_time > 3.5 do active = true
 	}
 	if ren.post != 0 && cfg.shader_animation && sdl.GetKeyboardFocus() == app.window do active = true
+	if ren.post != 0 && shader_event_recent(focused()) do active = true
 	return active
 }
 
@@ -716,10 +724,22 @@ draw_tab :: proc(tab: ^Tab, active: bool, blink: f32) {
 			sync.mutex_unlock(&t.mu)
 			draw_term(t, r, leaf_opts(n, n == ctx.tab.focus && ctx.active, ctx.blink))
 			draw_pane_extras(n, n == ctx.tab.focus && ctx.active)
+			if cfg.inactive_dim > 0 && n != ctx.tab.focus && !ctx.tab.broadcast do dim_pane(n.rect, t.bg_color)
 		}, &ctx)
 	scissor(0, 0, ren.width, ren.height)
 	draw_dividers(view_root(tab))
 	flush(&ren.ov, fonts.atlas)
+}
+
+// Fades what is drawn in a pane towards its background. The window stays as see-through as it was: its alpha
+// is left alone, and the color is scaled by it like everything in the frame.
+dim_pane :: proc(r: Rect, bg: u32) {
+	scissor(r.x, r.y, r.w, r.h)
+	c := rgba(mix(0, bg, cfg.opacity), u8(cfg.inactive_dim * 255))
+	quad(&ren.ov, f32(r.x), f32(r.y), f32(r.x + r.w), f32(r.y + r.h), c)
+	gl.BlendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE)
+	flush(&ren.ov, fonts.atlas)
+	gl.BlendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 }
 
 draw_dividers :: proc(n: ^Node) {
@@ -825,6 +845,19 @@ draw_overlay_ui :: proc(w, h: int) {
 	flush(&ren.ov, fonts.atlas)
 }
 
+// When something happened, on the clock of iTime. Long ago if never.
+shader_time :: proc(at: time.Tick) -> f32 {
+	return -1e6 if at == {} else f32(app.now - app.t0 - time.duration_seconds(time.tick_since(at)))
+}
+
+// A shader that reacts to the bell or to commands has something to show for a moment after one, focused or not.
+shader_event_recent :: proc(t: ^Term) -> bool {
+	if !ren.post_events do return false
+	for at in ([?]time.Tick{t.bell_at, t.cmd_start, t.cmd_end}) do if at != {} && time.tick_since(at) < SHADER_EVENT_TIME do return true
+	return false
+}
+SHADER_EVENT_TIME :: 2 * time.Second
+
 render :: proc() {
 	w, h: c.int
 	_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
@@ -864,6 +897,11 @@ render :: proc() {
 				cursor_color = leaf.term.cursor_color,
 				cursor_change = f32(leaf.cur_change - app.t0),
 				mouse = app.mouse_px,
+				bell = shader_time(leaf.term.bell_at),
+				cmd_start = shader_time(leaf.term.cmd_start),
+				cmd_end = shader_time(leaf.term.cmd_end),
+				cmd_running = leaf.term.cmd_running,
+				cmd_status = leaf.term.cmd_status,
 			},
 		)
 	}
@@ -1226,6 +1264,8 @@ SAMPLE_CONFIG :: `# kuraokami config (hot-reloaded on save)
 # season-effect-seconds = 30   # 0 = never stops
 # background-image = ~/Pictures/x.png
 # background-blur = true       # Wayland: GNOME 51, KDE Plasma
+# inactive-pane-dim = 0.3     # 0 - 0.9: panes without focus
+# ambiguous-width = wide      # two cells for characters like ○ and ※
 # editor = zed                 # Ctrl+click or hints on "file:line"; default $VISUAL, $EDITOR, or one that is installed
 # keep-running = busy          # closing the window keeps running programs alive: false busy true
 # startup-fetch = true
@@ -1730,10 +1770,8 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 		return
 	}
 	if e.state == {} {
-		d := divider_at(view_root(current_tab()), px, py)
-		_ = sdl.SetCursor(
-			app.cursor_default if d == nil else app.cursor_ew if d.vertical else app.cursor_ns,
-		)
+		if pane_at(px, py) != nil do pointer_update(px, py)
+		else do _ = sdl.SetCursor(app.cursor_default)
 	}
 	leaf := current_tab().focus
 	t := leaf.term
@@ -1825,6 +1863,7 @@ process_wake :: proc() {
 	}
 	requests_tick()
 	background_take()
+	pointer_refresh()
 	if sync.atomic_exchange(&config_dirty, false) && config_file_mtime() != config_mtime do apply_config()
 	dead := make([dynamic]^Node, context.temp_allocator)
 	Ctx :: struct {
@@ -2014,6 +2053,7 @@ main :: proc() {
 	thread.destroy(font_init_thread)
 	if font_init_ok == 0 {fmt.eprintln("kuraokami: freetype/fontconfig init failed"); os.exit(1)}
 	fonts_load(int(math.round(app.font_pt * 96.0 / 72.0 * app.density)))
+	ambiguous_width_set(cfg.ambiguous_wide)
 	if e := post_shader_load(cfg.custom_shader); e != "" do show_toast(e)
 	else if len(errs) > 0 do show_toast(fmt.tprintf("config: %s", strings.join(errs, " / ", context.temp_allocator)))
 	app.running = true

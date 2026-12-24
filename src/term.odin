@@ -249,6 +249,12 @@ Term :: struct {
 	color_notify:                                                                                               bool, // mode 2031: tell the program when the theme turns light or dark
 	pack_pos:                                                                                                   i64, // lines before this one have been through compression
 	cmd_start:                                                                                                  time.Tick, // OSC 133;C
+	cmd_end, bell_at:                                                                                           time.Tick, // for shaders
+	cmd_status:                                                                                                 int,
+	size_notify:                                                                                                bool, // mode 2048: tell the program when the size changes
+	size_told:                                                                                                  [4]int, // the last report
+	pointers:                                                                                                   [2][POINTER_STACK]u8, // OSC 22, main and alternate screen: index into POINTERS + 1, 0 = the usual shape
+	pointer_depth:                                                                                              [2]int,
 	cmd_running:                                                                                                bool,
 	cmd_done:                                                                                                   Cmd_Done, // set on OSC 133;D, consumed by the UI thread
 	agent:           Agent, // AI coding agent running in this pane (agent.odin)
@@ -1100,6 +1106,7 @@ control :: proc(t: ^Term, b: u8) {
 	switch b {
 	case 0x07:
 		t.bell = true
+		t.bell_at = time.tick_now()
 		agent_attention(t)
 	case 0x08:
 		if t.cx > 0 {t.cx -= 1}
@@ -1170,6 +1177,7 @@ full_reset :: proc(t: ^Term) {
 	t.progress, t.color_notify = {}, false
 	cursors_clear(t)
 	t.cursors_fg, t.cursors_bg, t.vis_notify, t.paste_mime = {}, {}, false, false
+	t.size_notify, t.pointer_depth = false, {}
 	t.cx, t.cy = 0, 0
 	t.top, t.bot = 0, t.rows - 1
 	t.app_cursor, t.app_keypad, t.bracketed, t.focus_events, t.mouse_sgr =
@@ -1307,6 +1315,8 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 					st = 1 if t.color_notify else 2
 				case 2033:
 					st = 1 if t.vis_notify else 2
+				case 2048:
+					st = 1 if t.size_notify else 2
 				case 5522:
 					st = 1 if t.paste_mime else 2
 				}
@@ -1523,6 +1533,9 @@ set_mode_private :: proc(t: ^Term, m: int, on: bool) {
 	case 2033:
 		t.vis_notify = on
 		if on do reply(t, visibility_report(t))
+	case 2048:
+		t.size_notify = on
+		if on do reply(t, size_report(t))
 	case 5522:
 		t.paste_mime = on
 	case 2026:
@@ -1749,6 +1762,8 @@ osc_dispatch :: proc(t: ^Term) {
 	case 777:
 		if strings.has_prefix(rest, "notify;") && len(t.notify) < 4 do append(&t.notify, strings.clone(rest[7:min(len(rest), 519)]))
 		agent_attention(t)
+	case 22:
+		pointer_command(t, rest)
 	case 7700:
 		agent_explicit(t, rest) // kuraokami agent protocol: OSC 7700 ; state [; detail]
 	case 10, 11, 12:
@@ -1794,7 +1809,7 @@ osc_dispatch :: proc(t: ^Term) {
 			// A prompt means no full-screen program runs: undo what a crashed one left on (clicks would
 			// type escape codes into the shell, the cursor would stay hidden). Modes shells set themselves
 			// after the prompt (bracketed paste, cursor keys, focus, kitty keyboard) are left alone.
-			if !t.use_alt do t.mouse_mode, t.cursor_hidden = 0, false
+			if !t.use_alt do t.mouse_mode, t.cursor_hidden, t.size_notify, t.pointer_depth[0] = 0, false, false, 0
 		} else if strings.has_prefix(rest, "C") {
 			agent_on_command_start(t)
 			t.cmd_start = time.tick_now()
@@ -1805,6 +1820,7 @@ osc_dispatch :: proc(t: ^Term) {
 			t.cmd_running = false
 			status := 0
 			if i := strings.index_byte(rest, ';'); i >= 0 do status, _ = strconv.parse_int(rest[i + 1:])
+			t.cmd_end, t.cmd_status = time.tick_now(), status
 			t.cmd_done = {time.duration_seconds(time.tick_since(t.cmd_start)), status, true}
 			if m := last_mark(t); m != nil && m.out >= 0 && m.end < 0 && !t.use_alt {
 				m.end = max(m.out, t.total_pushed + i64(t.cy) + (1 if t.cx > 0 else 0))

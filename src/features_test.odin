@@ -482,3 +482,45 @@ test_ssh_args :: proc(tt: ^testing.T) {
 	feed(t, "\x1b]7;file://localhost/here\x07\x1b]7;file://far.example/there\x07")
 	testing.expect_value(tt, t.cwd, "/here")
 }
+
+@(test)
+test_size_reports :: proc(tt: ^testing.T) {
+	t := mk(20, 5)
+	defer {term_destroy(t); free(t)}
+	t.cell_w, t.cell_h = 10, 20
+	feed(t, "\x1b[?2048$p\x1b[?2048h\x1b[?2048$p")
+	testing.expect_value(tt, string(t.reply[:]), "\x1b[?2048;2$y\x1b[48;5;20;100;200t\x1b[?2048;1$y")
+	testing.expect(tt, t.size_told == size_now(t))
+	term_resize(t, 30, 6)
+	testing.expect(tt, t.size_told != size_now(t))
+	testing.expect_value(tt, size_report(t), "\x1b[48;6;30;120;300t")
+	t.cell_h = 25 // only the font changed
+	testing.expect(tt, t.size_told != size_now(t))
+	feed(t, "\x1b]133;A\x07") // the program is gone
+	testing.expect(tt, !t.size_notify)
+}
+
+@(test)
+test_pointer_shapes :: proc(tt: ^testing.T) {
+	t := mk(20, 5)
+	defer {term_destroy(t); free(t)}
+	shape :: proc(t: ^Term) -> string {s := pointer_shape(t); return POINTERS[s - 1].name if s != 0 else ""}
+	feed(t, "\x1b]22;hand2\x07")
+	testing.expect_value(tt, shape(t), "pointer")
+	feed(t, "\x1b]22;no-such\x07")
+	testing.expect_value(tt, shape(t), "pointer")
+	feed(t, "\x1b]22;>wait,bogus\x07")
+	testing.expect_value(tt, shape(t), "")
+	feed(t, "\x1b]22;<\x07")
+	testing.expect_value(tt, shape(t), "wait")
+	feed(t, "\x1b[?1049h") // the alternate screen has its own
+	testing.expect_value(tt, shape(t), "")
+	feed(t, "\x1b[?1049l\x1b]22;?__current__,pointer,bogus,__default__\x07")
+	testing.expect_value(tt, string(t.reply[:]), "\x1b]22;wait,1,0,text\x1b\\")
+	for _ in 0 ..< 40 do feed(t, "\x1b]22;>cell,move\x07") // the oldest fall out
+	testing.expect_value(tt, t.pointer_depth[0], POINTER_STACK)
+	for _ in 0 ..< 40 do feed(t, "\x1b]22;<\x07")
+	testing.expect_value(tt, shape(t), "")
+	feed(t, "\x1b]22;text\x07\x1bc")
+	testing.expect_value(tt, shape(t), "")
+}

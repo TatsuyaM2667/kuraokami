@@ -43,6 +43,8 @@ Config :: struct {
 	visual_bell:        bool,
 	custom_shader:      string,
 	shader_animation:   bool,
+	inactive_dim:       f32, // how far the panes without focus fade into the background, 0 = not at all
+	ambiguous_wide:     bool,
 	season:             Season, // seasonal ASCII animation
 	season_seconds:     f64, // how long it plays; 0 = forever
 	// startup
@@ -309,6 +311,12 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 			cfg.custom_shader = strings.clone(v)
 		case "custom-shader-animation":
 			cfg.shader_animation = parse_bool(v)
+		case "inactive-pane-dim":
+			if f, ok := strconv.parse_f32(v); ok && f >= 0 && f <= 0.9 do cfg.inactive_dim = f
+			else do bad = true
+		case "ambiguous-width":
+			bad = v != "narrow" && v != "wide"
+			if !bad do cfg.ambiguous_wide = v == "wide"
 		case "season-effect":
 			bad = true
 			for name, s in SEASON_NAMES do if name == v do cfg.season, bad = s, false
