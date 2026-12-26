@@ -247,6 +247,12 @@ Term :: struct {
 	uris:                                                                                                       map[string]string, // owns the link targets; equal ones share a string
 	cur_uri:                                                                                                    string, // OSC 8, owned by links
 	marks:                                                                                                      [dynamic]Mark, // one per shell prompt, oldest first (OSC 133)
+	folds:                                                                                                      [dynamic][2]i64, // lines the view leaves out (fold.odin)
+	regions:                                                                                                    [dynamic]Region, // OSC 2254 (scroll_region.odin)
+	token_id:                                                                                                   string, // OSC 5524 request waiting for its answer (activation.odin)
+	pressed:                                                                                                    f64, // when the user last pressed something in it; UI thread
+	region_busy:                                                                                                bool, // a region is moving its own rows
+	sel_stale:                                                                                                  bool, // text moved under the selection (UI thread drops it)
 	progress:                                                                                                   Progress, // OSC 9;4
 	color_notify:                                                                                               bool, // mode 2031: tell the program when the theme turns light or dark
 	pack_pos:                                                                                                   i64, // lines before this one have been through compression
@@ -318,8 +324,7 @@ term_init :: proc(t: ^Term, cols, rows: int) {
 }
 
 term_destroy :: proc(t: ^Term) {
-	ring_free(&t.primary)
-	ring_free(&t.alt)
+	defer {ring_free(&t.primary); ring_free(&t.alt)}
 	delete(t.tabs)
 	delete(t.strbuf)
 	delete(t.title)
@@ -336,6 +341,10 @@ term_destroy :: proc(t: ^Term) {
 	delete(t.cluster_ids)
 	for m in t.marks do delete(m.cmd)
 	delete(t.marks)
+	delete(t.folds)
+	regions_clear(t)
+	delete(t.regions)
+	delete(t.token_id)
 	delete(t.reply)
 	delete(t.wq)
 	for m in t.notify do delete(m)
@@ -442,6 +451,21 @@ rotate_up :: proc(t: ^Term, r: ^Ring, base, a, b: int) {
 	ring_ln(r, base + b).wrapped = false
 }
 
+// The other way: row b moves to a and is cleared.
+rotate_down :: proc(t: ^Term, r: ^Ring, base, a, b: int) {
+	last := ring_ln(r, base + b)^
+	for y := b; y > a; y -= 1 do ring_ln(r, base + y)^ = ring_ln(r, base + y - 1)^
+	ring_ln(r, base + a)^ = last
+	clear_cells(t, last.cells)
+	ring_ln(r, base + a).wrapped = false
+}
+
+// Rows a..b of the screen are about to move without the lines keeping their numbers.
+rows_moving :: proc(t: ^Term, a, b: int) {
+	folds_open_from(t, t.total_pushed + i64(a))
+	if len(t.regions) > 0 do regions_moved(t, a, b)
+}
+
 // Scroll region [top,bot] up by n lines. Full-screen scrolls on primary feed scrollback.
 scroll_up :: proc(t: ^Term, n: int) {
 	n := min(n, t.bot - t.top + 1)
@@ -473,8 +497,10 @@ scroll_up :: proc(t: ^Term, n: int) {
 			if t.view_off > 0 do t.view_off = min(t.view_off + 1, r.count - t.rows)
 		}
 		if n > 0 do set_pending(t, t.rows - 1) // the new bottom line: blanked lazily
+		if len(t.regions) > 0 do regions_moved(t, 0, t.rows - 1, n)
 		return
 	}
+	rows_moving(t, t.top, t.bot)
 	base := r.count - t.rows
 	for _ in 0 ..< n do rotate_up(t, r, base, t.top, t.bot)
 	gfx_shift_rows(t, t.top, t.bot, -n)
@@ -484,14 +510,8 @@ scroll_down :: proc(t: ^Term, n: int) {
 	flush_pending(t)
 	n := min(n, t.bot - t.top + 1)
 	r := screen(t)
-	base := r.count - t.rows
-	for _ in 0 ..< n {
-		last := ring_ln(r, base + t.bot)^
-		for y := t.bot; y > t.top; y -= 1 do ring_ln(r, base + y)^ = ring_ln(r, base + y - 1)^
-		ring_ln(r, base + t.top)^ = last
-		clear_cells(t, last.cells)
-		ring_ln(r, base + t.top).wrapped = false
-	}
+	rows_moving(t, t.top, t.bot)
+	for _ in 0 ..< n do rotate_down(t, r, r.count - t.rows, t.top, t.bot)
 	gfx_shift_rows(t, t.top, t.bot, n)
 }
 
@@ -627,6 +647,7 @@ term_resize :: proc(t: ^Term, cols, rows: int) {
 	cols, rows := max(cols, 2), max(rows, 1)
 	if t.rec != nil do record_event(t.rec, "r", transmute([]u8)fmt.tprintf("%dx%d", cols, rows))
 	if cols != t.cols do t.trig_on = false // lines get new numbers
+	regions_clear(t)
 	old_sb := t.primary.count - t.rows
 	np: Ring
 	pcy, pcx: int
@@ -661,6 +682,7 @@ term_resize :: proc(t: ^Term, cols, rows: int) {
 	delete(t.tabs)
 	t.tabs = make([]bool, cols)
 	for i := 0; i < cols; i += 8 do t.tabs[i] = true
+	folds_update(t)
 	t.dirty = true
 }
 
@@ -1038,6 +1060,7 @@ term_feed :: proc(t: ^Term, data: []u8) {
 			if b >= 0x20 && b < 0x30 {t.inter = b; continue}
 			if t.inter == '(' do t.charset_g0_line = b == '0'
 			else if t.inter == '#' && b == '8' {
+				rows_moving(t, 0, t.rows - 1)
 				for y in 0 ..< t.rows do for &c in row(t, y) do c = mk_cell('E', DEF_FG, DEF_BG)
 			}
 			t.state = .Ground
@@ -1095,6 +1118,7 @@ term_feed :: proc(t: ^Term, data: []u8) {
 		}
 	}
 	if t.agent.name != "" do t.agent.last_output = time.tick_now()
+	if len(t.folds) > 0 do folds_guard(t)
 	t.dirty = true
 }
 
@@ -1174,7 +1198,9 @@ esc_dispatch :: proc(t: ^Term, b: u8) {
 }
 
 full_reset :: proc(t: ^Term) {
+	regions_clear(t)
 	if t.use_alt do set_alt(t, false, false)
+	folds_open_from(t, t.total_pushed)
 	t.pen = BLANK
 	t.cur_uri = ""
 	ul_set(t, .None, DEF_FG)
@@ -1212,6 +1238,7 @@ restore_cursor :: proc(t: ^Term) {
 
 set_alt :: proc(t: ^Term, on: bool, clear_it: bool) {
 	if on == t.use_alt do return
+	regions_clear(t)
 	t.use_alt = on
 	t.view_off = 0
 	cursors_clear(t)
@@ -1378,7 +1405,11 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 			for t.cx < t.cols - 1 && !t.tabs[t.cx] do t.cx += 1
 		}
 	case 'J':
-		if v := param(t, 0, 0); v == 2 || v == 3 || v == 22 do cursors_clear(t)
+		if v := param(t, 0, 0); v == 2 || v == 3 || v == 22 {
+			cursors_clear(t)
+			for &r in t.regions do region_reset(t, &r)
+		}
+		if v := param(t, 0, 0); v < 3 do folds_open_from(t, t.total_pushed + i64(t.cy if v == 0 else 0))
 		switch param(t, 0, 0) {
 		case 0:
 			if t.cx == 0 && t.cy == 0 do marks_cleared(t)
@@ -1496,6 +1527,7 @@ scroll_up_region :: proc(t: ^Term, n: int) {
 	flush_pending(t)
 	// CSI S / DL must not feed scrollback even when the region is the full screen.
 	if !t.use_alt && t.top == 0 && t.bot == t.rows - 1 {
+		rows_moving(t, 0, t.rows - 1)
 		r := screen(t)
 		base := r.count - t.rows
 		for _ in 0 ..< min(n, t.rows) do rotate_up(t, r, base, 0, t.rows - 1)
@@ -1775,6 +1807,10 @@ osc_dispatch :: proc(t: ^Term) {
 		p := target[code - 10]
 		if rest == "?" do color_reply(t, code, p^)
 		else if c, ok2 := parse_color_spec(rest); ok2 do p^ = c
+	case 2254:
+		region_command(t, rest)
+	case 5524:
+		activation_command(t, rest)
 	case 99:
 		note_command(t, rest)
 	case 3008:
@@ -1874,18 +1910,15 @@ str_dispatch :: proc(t: ^Term) {
 
 // Line at visible row y with view offset `off` (y may be -1 for smooth scrolling); nil if none.
 view_line_at :: proc(t: ^Term, off, y: int) -> []Cell {
-	r := screen(t)
-	i := r.count - t.rows - off + y
-	if i < 0 || i >= r.count do return nil
-	return ring_line(r, i)
+	v := view_of(t, off)
+	if i := v.start + y; i < 0 || i >= v.total do return nil
+	return ring_line(screen(t), int(view_line_no(v, y) - v.first))
 }
 
 view_line :: proc(t: ^Term, y: int) -> []Cell {return view_line_at(t, t.view_off, y)}
 
 // Absolute line number for visible row y.
-view_abs_at :: proc(t: ^Term, off, y: int) -> i64 {
-	return t.total_pushed - i64(off) + i64(y) if !t.use_alt else i64(y) - 1 << 40
-}
+view_abs_at :: proc(t: ^Term, off, y: int) -> i64 {return view_line_no(view_of(t, off), y)}
 view_abs :: proc(t: ^Term, y: int) -> i64 {return view_abs_at(t, t.view_off, y)}
 
 abs_ln :: proc(t: ^Term, abs: i64) -> ^Line {
@@ -1919,8 +1952,7 @@ first_abs :: proc(t: ^Term) -> i64 {
 
 scroll_view :: proc(t: ^Term, delta: int) {
 	if t.use_alt do return
-	maxoff := t.primary.count - t.rows
-	t.view_off = clamp(t.view_off + delta, 0, maxoff)
+	t.view_off = clamp(t.view_off + delta, 0, view_max(t))
 	t.dirty = true
 }
 

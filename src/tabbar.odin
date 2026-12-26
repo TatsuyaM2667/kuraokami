@@ -12,6 +12,7 @@ Tab_Hit :: struct {
 	index: int, // -1: none
 	close: bool,
 	plus:  bool,
+	chip:  ^Tab_Group,
 }
 
 tabbar_visible :: proc() -> bool {
@@ -24,24 +25,15 @@ tabbar_visible :: proc() -> bool {
 	return true
 }
 
-// Tab width in pixels and the x of the + button.
-tab_metrics :: proc(w: int) -> (tw: int, plus_x: int) {
-	n := max(1, len(app.tabs))
-	cw := fonts.cell_w
-	avail := w - 4 * cw
-	tw = min(avail / n, 28 * cw)
-	return tw, n * tw
-}
-
 tab_hit :: proc(px, w: int) -> Tab_Hit {
-	tw, plus_x := tab_metrics(w)
+	slots, plus_x := tab_slots(w)
 	cw := fonts.cell_w
-	if px >= plus_x && px < plus_x + 3 * cw do return {-1, false, true}
-	if tw <= 0 || px < 0 || px >= plus_x do return {-1, false, false}
-	i := px / tw
-	x0 := i * tw
-	close := tw >= 8 * cw && px >= x0 + tw - 3 * cw
-	return {i, close, false}
+	if px >= plus_x && px < plus_x + 3 * cw do return {-1, false, true, nil}
+	for s in slots do if px >= s.x && px < s.x + s.w {
+		if s.chip do return {-1, false, false, app.tabs[s.index].group}
+		return {s.index, s.w >= 8 * cw && px >= s.x + s.w - 3 * cw, false, nil}
+	}
+	return {-1, false, false, nil}
 }
 
 close_tab :: proc(i: int) {
@@ -50,15 +42,14 @@ close_tab :: proc(i: int) {
 	app.cur = i
 	if len(app.tabs) == 1 do session_save() // the window goes with it
 	closed_push(tab, i)
+	for tab.over != nil do close_pane(first_leaf(tab.over.root), false)
 	for tab.root.term == nil do close_leaf(tab, tab.focus)
 	close_pane(tab.root, false)
 }
 
 // Something other than an idle shell runs in it.
 tab_busy :: proc(tab: ^Tab) -> bool {
-	leaves := make([dynamic]^Node, context.temp_allocator)
-	collect_leaves(tab.root, &leaves)
-	for l in leaves do if l.term.program || pty_busy(l.term) do return true
+	for l in tab_leaves(tab) do if l.term.program || pty_busy(l.term) do return true
 	return false
 }
 
@@ -93,10 +84,9 @@ sort_tabs :: proc() {
 	keys := make([dynamic]Key, context.temp_allocator)
 	for tab in app.tabs do append(&keys, Key{tab, shell_cwd(tab.focus.term)})
 	slice.stable_sort_by(keys[:], proc(a, b: Key) -> bool {return a.cwd < b.cwd})
-	for k, i in keys {
-		app.tabs[i] = k.tab
-		if k.tab == cur do app.cur = i
-	}
+	for k, i in keys do app.tabs[i] = k.tab
+	groups_gather(app.tabs[:])
+	for tab, i in app.tabs do if tab == cur do app.cur = i
 	app.tab_prev = -1
 	app.redraw = true
 }
@@ -123,7 +113,9 @@ move_tab :: proc(from, to: int) {
 	tab := app.tabs[from]
 	ordered_remove(&app.tabs, from)
 	inject_at(&app.tabs, to, tab)
-	app.cur = to
+	group_after_move(app.tabs[:], to)
+	groups_gather(app.tabs[:])
+	for t, i in app.tabs do if t == tab do app.cur = i
 	app.tab_prev = -1 // no slide animation while dragging
 	app.redraw = true
 }
@@ -134,8 +126,7 @@ draw_tabbar :: proc(w: int) {
 	n := len(app.tabs)
 	H := f32(app.tabbar_h)
 	cw, ch := f32(fonts.cell_w), f32(fonts.cell_h)
-	tw_i, plus_x := tab_metrics(w)
-	tw := f32(tw_i)
+	slots, plus_x := tab_slots(w)
 	fgc := cfg.fg
 	accent := cfg.cursor
 	alpha :: proc(c: u32, a: f32) -> [4]u8 {return rgba(c, u8(clamp(a, 0, 1) * 255))}
@@ -146,9 +137,13 @@ draw_tabbar :: proc(w: int) {
 	uh := f32(fonts.ui_h)
 	ty := top + (H - top - uh) / 2 // UI text line box, vertically centered in the tab
 	radius := ch * 0.45
-	for tb, i in app.tabs {
-		x0 := f32(i) * tw + 3
-		x1 := f32(i + 1) * tw - 1
+	for s in slots {
+		i, tb := s.index, app.tabs[s.index]
+		if tb.group != nil do quad(&ren.ov, f32(s.x) + (4 if s.chip else 0), H - 3, f32(s.x + s.w), H - 1, alpha(group_color(tb.group), 0.75))
+		if s.chip {draw_chip(s, top, H); continue}
+		tw_i, tw := s.w, f32(s.w)
+		x0 := f32(s.x) + 3
+		x1 := f32(s.x + s.w) - 1
 		active := i == app.cur
 		hover := i == app.tab_hover.index && !app.tab_hover.plus
 		if active do rounded_rect(&ren.ov, x0, top, x1, H, radius, alpha(fgc, 0.15), true)
@@ -177,6 +172,14 @@ draw_tabbar :: proc(w: int) {
 				draw_ui_text(&ren.ov, sx, ty, label, alpha(agent_color(tb.agent_state), 0.95))
 				room -= lw + cw
 			}
+		}
+		if tb.over != nil && !tb.over_on && room >= cw * 5 { 	// a small window: something hidden runs over this tab
+			a := uh * 0.6
+			y := ty + (uh - a) / 2
+			rounded_rect(&ren.ov, lx, y, lx + a, y + a, 2, alpha(accent, 0.75))
+			quad(&ren.ov, lx + 1.5, y + a * 0.35, lx + a - 1.5, y + a - 1.5, rgba(cfg.bg))
+			lx += a + cw * 0.6
+			room -= a + cw * 0.6
 		}
 		if p := &tb.focus.place; p.kind != .Here && room >= cw * 7 {
 			pw := draw_place(&ren.ov, lx, ty, p, room * 0.5) + cw * 0.5
@@ -215,8 +218,14 @@ draw_tabbar :: proc(w: int) {
 	// Sliding accent underline with a soft glow under the active tab.
 	p :=
 		ease_out((app.now - app.tab_anim_start) / 0.25) if app.tab_prev >= 0 && cfg.animation else 1
-	from := f32(app.tab_prev if app.tab_prev >= 0 && app.tab_prev < n else app.cur)
-	ux := (from + (f32(app.cur) - from) * p) * tw
+	from, to: Tab_Slot
+	for s in slots do if !s.chip {
+		if s.index == app.cur do to = s
+		if s.index == app.tab_prev do from = s
+	}
+	if from.w == 0 do from = to
+	tw := f32(to.w)
+	ux := f32(from.x) + f32(to.x - from.x) * p
 	inset := tw * 0.18
 	rounded_rect(&ren.ov, ux + inset - 2, H - 6, ux + tw - inset + 2, H, 3, alpha(accent, 0.18))
 	rounded_rect(&ren.ov, ux + inset, H - 3, ux + tw - inset, H - 1, 1, alpha(accent, 0.95))
@@ -226,10 +235,24 @@ draw_tabbar :: proc(w: int) {
 tabbar_button :: proc(e: sdl.MouseButtonEvent, px, w: int) -> bool {
 	hit := tab_hit(px, w)
 	if !e.down {
-		app.tab_drag = -1
+		if g := app.group_drag; g != nil && !app.group_moved && group_alive(g) do g.folded = !g.folded
+		app.tab_drag, app.group_drag = -1, nil
+		app.redraw = true
 		return true
 	}
 	switch {
+	case hit.chip != nil:
+		if e.button == 3 || e.clicks == 2 do for t, i in app.tabs do if t.group == hit.chip && t.group != front_tab().group {switch_tab(i); break} // the palette works on the front tab
+		switch {
+		case e.button == 3:
+			palette_open()
+			append(&app.palette_text, 'グ', 'ル', 'ー', 'プ')
+		case e.button == 1 && e.clicks == 2:
+			hit.chip.folded = !hit.chip.folded // the first click has changed it
+			group_ask(.Rename)
+		case e.button == 1:
+			app.group_drag, app.group_moved = hit.chip, false
+		}
 	case hit.plus && e.button == 1:
 		new_tab()
 	case hit.index < 0:
@@ -254,12 +277,16 @@ tabbar_button :: proc(e: sdl.MouseButtonEvent, px, w: int) -> bool {
 // Mouse motion: hover state and drag-to-reorder. Returns true if the pointer is on the bar.
 tabbar_motion :: proc(e: sdl.MouseMotionEvent, px, py, w: int) -> bool {
 	on_bar := app.tabbar_h > 0 && py < app.tabbar_h
-	hit := tab_hit(px, w) if on_bar else Tab_Hit{-1, false, false}
+	hit := tab_hit(px, w) if on_bar else Tab_Hit{index = -1}
 	if hit != app.tab_hover {app.tab_hover = hit; app.redraw = true}
+	if app.group_drag != nil && .LEFT in e.state {
+		if on_bar do group_drag_to(px, w)
+		return true
+	}
 	if app.tab_drag >= 0 && .LEFT in e.state {
 		if hit.index >= 0 && hit.index < len(app.tabs) && hit.index != app.tab_drag {
 			move_tab(app.tab_drag, hit.index)
-			app.tab_drag = hit.index
+			app.tab_drag = app.cur
 		}
 		return true
 	}

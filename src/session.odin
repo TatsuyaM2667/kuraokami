@@ -58,9 +58,18 @@ write_tab :: proc(b: ^strings.Builder, tab: ^Tab, kind := "tab") {
 	collect_leaves(tab.root, &leaves)
 	focus := 0
 	for l, i in leaves do if l == tab.focus do focus = i
+	if g := tab.group; g != nil do fmt.sbprintf(b, "group %d %d %s\n", g.color, 1 if g.folded else 0, g.name)
 	if tab.name != "" do fmt.sbprintf(b, "name %s\n", tab.name)
 	fmt.sbprintf(b, "%s %d\n", kind, focus)
 	write_node(b, tab.root)
+	if o := tab.over; o != nil { 	// versions without floating panes skip these lines
+		clear(&leaves)
+		collect_leaves(o.root, &leaves)
+		for l, i in leaves do if l == o.focus do focus = i
+		r := tab.over_rect
+		fmt.sbprintf(b, "float %v %v %v %v %d %d\n", r[0], r[1], r[2], r[3], 1 if tab.over_on else 0, focus)
+		write_node(b, o.root)
+	}
 }
 
 // One unnamed tab with one pane: nothing worth bringing back.
@@ -168,7 +177,7 @@ session_open :: proc(i: int) {
 // Still as it opened: an idle shell in the starting folder that has not filled one screen.
 tab_blank :: proc(tab: ^Tab) -> bool {
 	t := tab.root.term
-	if t == nil || tab.name != "" || tab_busy(tab) || shell_cwd(t) != start_dir() do return false
+	if t == nil || tab.name != "" || tab.over != nil || tab.group != nil || tab_busy(tab) || shell_cwd(t) != start_dir() do return false
 	sync.mutex_lock(&t.mu)
 	defer sync.mutex_unlock(&t.mu)
 	return t.total_pushed == 0
@@ -244,8 +253,28 @@ session_build :: proc(text: string) -> bool {
 		a.parent, b.parent = n, n
 		return n
 	}
+	last, group: ^Tab
+	group_line := ""
 	for i < len(lines) {
 		if strings.has_prefix(lines[i], "name ") do name = lines[i][5:]
+		if strings.has_prefix(lines[i], "group ") do group_line = lines[i]
+		if rect, on, focus, ok := float_parse(lines[i]); ok {
+			i += 1
+			root := parse_node(lines, &i)
+			if root == nil do continue
+			leaves := make([dynamic]^Node, context.temp_allocator)
+			collect_leaves(root, &leaves)
+			if last == nil || last.over != nil { 	// a damaged file: keep the panes in a tab of their own
+				lone := new(Tab)
+				lone.root, lone.focus = root, leaves[0]
+				append(&app.tabs, lone)
+				continue
+			}
+			last.over_rect = rect
+			float_attach(last, root, leaves[clamp(focus, 0, len(leaves) - 1)])
+			last.over_on, last.over_focus = on, false
+			continue
+		}
 		f := strings.fields(lines[i], context.temp_allocator)
 		i += 1
 		if len(f) != 2 do continue
@@ -264,12 +293,26 @@ session_build :: proc(text: string) -> bool {
 			tab.root, tab.focus = root, leaves[clamp(focus, 0, len(leaves) - 1)]
 			tab.name = strings.clone(name)
 			name = ""
+			last = nil
 			if f[0] == "dock" && app.dock == nil do app.dock, app.dock_on = tab, true
-			else do append(&app.tabs, tab)
+			else {
+				last = tab
+				if color, folded, g, ok := group_parse(group_line); ok {
+					tab.group = group_find(app.tabs[:], g)
+					if tab.group == nil {
+						tab.group = group_new(app.tabs[:], g)
+						tab.group.color, tab.group.folded = color, folded
+					}
+				}
+				append(&app.tabs, tab)
+			}
+			group_line = ""
 		}
 	}
 	if len(app.tabs) == base do return false
-	app.cur = clamp(base + active, base, len(app.tabs) - 1)
+	front := app.tabs[clamp(base + active, base, len(app.tabs) - 1)]
+	groups_gather(app.tabs[:]) // a group of the same name was open already
+	for tab, k in app.tabs do if tab == front do app.cur = k
 	app.tab_prev = -1
 	app.dock_focus = false
 	layout()

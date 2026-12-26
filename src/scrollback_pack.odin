@@ -97,13 +97,20 @@ line_unpack :: proc(l: ^Line) {
 	l.pack = nil
 }
 
+// Lines from here on are in view or close to it.
+@(private = "file")
+pack_end :: proc(t: ^Term) -> i64 {
+	top := t.total_pushed - i64(t.view_off) if t.use_alt || len(t.folds) == 0 else view_abs(t, 0)
+	return top - PACK_KEEP
+}
+
 // Packs up to `budget` lines that are far enough above the view. Returns whether more are left. Caller holds t.mu.
 term_pack :: proc(t: ^Term, budget: int) -> bool {
 	r := &t.primary
 	first := t.total_pushed - i64(r.count - t.rows)
 	if r.repack do t.pack_pos, r.repack = first, false
 	t.pack_pos = max(t.pack_pos, first)
-	hi := t.total_pushed - i64(t.view_off + PACK_KEEP)
+	hi := pack_end(t)
 	buf := make([dynamic]u8, context.temp_allocator)
 	left := budget
 	for ; t.pack_pos < hi && left > 0; t.pack_pos += 1 {
@@ -122,7 +129,7 @@ term_pack :: proc(t: ^Term, budget: int) -> bool {
 // shortcut: lines unpacked by looking at them (a search) stay so until the program prints again.
 pack_when_quiet :: proc(t: ^Term) {
 	sync.mutex_lock(&t.mu)
-	todo := t.primary.repack || t.pack_pos < t.total_pushed - i64(t.view_off + PACK_KEEP)
+	todo := t.primary.repack || t.pack_pos < pack_end(t)
 	sync.mutex_unlock(&t.mu)
 	if !todo do return
 	wait := i32(PACK_AFTER * 1000)

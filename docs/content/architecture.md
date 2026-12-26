@@ -222,6 +222,12 @@ UI:      イベントを受ける → store(pending, false) → … → lock(mu)
 | `session.odin` | セッションの保存・復元 |
 | `scrollback_save.odin` | 画面の内容の保存と復元（`save-scrollback`） |
 | `pane_move.odin` | ペインの入れ替えと、タブへの移動 |
+| `dock.odin` / `float.odin` | ドック / 浮かぶペイン |
+| `tab_group.odin` | タブグループと、タブバーの割り付け |
+| `fold.odin` | コマンドの出力の折りたたみ（画面の行と記録の行の対応） |
+| `scroll_region.odin` | 画面の一部のなめらかスクロール（OSC 2254） |
+| `activation.odin` / `activation_linux.odin` | フォーカスの受け渡し（OSC 5524）の判定 / Wayland との通信 |
+| `wayland_linux.odin` / `blur_linux.odin` | SDL にない Wayland の機能を呼ぶ共通部分 / 背景のぼかし |
 | `xtgettcap.odin` | 端末の機能の問い合わせ（XTGETTCAP）への応答 |
 | `platform_unix.odin` / `platform_windows.odin` | PTY（forkpty / ConPTY）、ソケットと名前付きパイプ、通知 |
 | `platform_darwin.odin` | macOS だけの処理（作業フォルダ、言語） |
@@ -235,4 +241,4 @@ UI:      イベントを受ける → store(pending, false) → … → lock(mu)
 | `term_test.odin` | テスト |
 | `bench_test.odin` | パーサのベンチマーク（`-define:BENCH=true` のときだけ動く） |
 
-全体で約 9,600 行（テストを含む）です。
+全体で約 23,800 行（うちテストが約 2,900 行）です。

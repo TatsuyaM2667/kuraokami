@@ -50,6 +50,11 @@ Tab :: struct {
 	progress:    Progress, // OSC 9;4 of its panes, the most important one
 	broadcast:   bool, // typing goes to every pane of the tab
 	zoom:        ^Node, // pane blown up to the whole tab (tmux-style zoom); only while it has the focus
+	group:       ^Tab_Group, // tab_group.odin; shared by its tabs
+	over:        ^Tab, // the floating pane (float.odin), or nil
+	under:       ^Tab, // the tab this one floats over
+	over_on, over_focus: bool, // it is shown; it has the keyboard
+	over_rect:   [4]f32, // x, y, w, h as parts of the tab's area
 }
 
 App :: struct {
@@ -140,6 +145,15 @@ App :: struct {
 	dock_on, dock_focus, dock_drag:                     bool, // shown; has the keyboard; its divider is being dragged
 	dock_size:                                          f32, // after resizing it, 0 = dock-size
 	dock_rect, dock_area:                               Rect,
+	token_term:                                         ^Term, // it waits for an activation token
+	token_since:                                        f64,
+	tab_area:                                           Rect, // where the tabs are: the window without bars, panels and dock
+	float_drag:                                         Float_Edges, // of the floating pane
+	float_grab:                                         [2]int, // where the drag began, and the frame then
+	float_from:                                         Rect,
+	group_drag:                                         ^Tab_Group, // its chip is pressed
+	group_moved:                                        bool, // and has moved the group: the release does not fold it
+	grouping:                                           Group_Ask, // the palette asks for the name of a group
 	event_wait:                                         f64, // seconds until a held back cwd event
 	renaming:                                           ^Tab, // the palette asks for this tab's name
 	closed:                                             [dynamic]Closed_Tab, // tabs closed in this window, latest last
@@ -151,15 +165,19 @@ app: App
 wake_pending: bool // atomic
 config_dirty: bool // atomic, set by the config watcher
 quick_toggle: bool // atomic, set by the quick-terminal IPC thread
+quick_token: string // the activation token that came with it
+quick_mu: sync.Mutex
 
 quick_hide :: proc() {
 	_ = sdl.HideWindow(app.window)
 	app.quick_hidden = true
 }
 
-quick_show :: proc() {
+// token: XDG_ACTIVATION_TOKEN of the launch that asked for the window.
+quick_show :: proc(token := "") {
 	_ = sdl.ShowWindow(app.window)
 	_ = sdl.RaiseWindow(app.window)
+	window_activate(app.window, token)
 	app.quick_hidden = false
 	if cfg.background_blur do _ = window_blur(app.window, true) // the surface may be a new one
 	app.start_time, app.season_start = app.now, app.now // replay the fade-in
@@ -435,6 +453,7 @@ close_leaf :: proc(tab: ^Tab, leaf: ^Node) -> bool {
 	if app.sel.term == t do app.sel = {}
 	if app.hints.term == t do hints_close()
 	if app.copy.term == t do copy_close()
+	activation_forget(t)
 	if app.sb_drag == leaf do app.sb_drag = nil
 	if app.sticky.node == leaf do app.sticky = {}
 	event_close(leaf, "exit" if t.exited else "closed")
@@ -469,7 +488,7 @@ agents_tile :: proc() {
 	for n in leaves {
 		for tab, i in app.tabs {
 			if !contains_leaf(tab.root, n) do continue
-			if !detach_leaf(tab, n) {delete(tab.name); free(tab); ordered_remove(&app.tabs, i)}
+			if !detach_leaf(tab, n) do tab_emptied(i)
 			break
 		}
 	}
@@ -505,12 +524,13 @@ close_pane :: proc(leaf: ^Node, remember := true) {
 		return
 	}
 	for tab, i in app.tabs {
+		if tab.over != nil && contains_leaf(tab.over.root, leaf) {
+			if !close_leaf(tab.over, leaf) do float_drop(tab)
+			break
+		}
 		if !contains_leaf(tab.root, leaf) do continue
-		if remember && tab.root == leaf do closed_push(tab, i)
-		if !close_leaf(tab, leaf) {
-			delete(tab.name)
-			free(tab)
-			ordered_remove(&app.tabs, i)
+		if remember && tab.root == leaf && tab.over == nil do closed_push(tab, i)
+		if !close_leaf(tab, leaf) && !tab_emptied(i) {
 			if len(app.tabs) == 0 {
 				app.running = false
 				if !app.quick do session_forget() // every shell exited on purpose: start fresh next time
@@ -545,6 +565,7 @@ layout_node :: proc(n: ^Node, r: Rect) {
 		rows := max(1, (r.h - 2 * pad) / fonts.cell_h)
 		t := n.term
 		sync.mutex_lock(&t.mu)
+		if t.cell_h != fonts.cell_h do regions_clear(t) // they count in pixels
 		t.cell_w, t.cell_h = fonts.cell_w, fonts.cell_h
 		changed := cols != t.cols || rows != t.rows
 		term_resize(t, cols, rows)
@@ -585,19 +606,32 @@ layout :: proc() {
 		area, app.dock_rect = dock_cut(area, cfg.dock_position, dock_ratio())
 		layout_node(view_root(app.dock), app.dock_rect)
 	}
-	for tab in app.tabs do layout_node(view_root(tab), area)
+	app.tab_area = area
+	for tab in app.tabs {
+		layout_node(view_root(tab), area)
+		float_layout(tab)
+	}
 	app.redraw = true
 	update_ime_rect()
+}
+
+// Where the cursor is drawn when the view is not scrolled back. Caller holds t.mu.
+cursor_px :: proc(t: ^Term) -> [2]f32 {
+	y := cursor_row(t) * fonts.cell_h
+	if r := region_at(t, t.cx, t.cy); r != nil do y += r.off
+	return {f32(t.cx * fonts.cell_w), f32(y)}
 }
 
 update_ime_rect :: proc() {
 	if len(app.tabs) == 0 do return
 	leaf := current_tab().focus
-	t := leaf.term
+	sync.mutex_lock(&leaf.term.mu)
+	at := cursor_px(leaf.term)
+	sync.mutex_unlock(&leaf.term.mu)
 	d := app.density
 	r := sdl.Rect {
-		c.int(f32(leaf.rect.x + cfg.padding + t.cx * fonts.cell_w) / d),
-		c.int(f32(leaf.rect.y + cfg.padding + t.cy * fonts.cell_h) / d),
+		c.int((f32(leaf.rect.x + cfg.padding) + at.x) / d),
+		c.int((f32(leaf.rect.y + cfg.padding) + at.y) / d),
 		c.int(f32(fonts.cell_w) / d),
 		c.int(f32(fonts.cell_h) / d),
 	}
@@ -678,7 +712,7 @@ anim_tick :: proc(dt: f64) -> bool {
 			ctx := (^Ctx)(data)
 			t := n.term
 			sync.mutex_lock(&t.mu)
-			target := [2]f32{f32(t.cx * fonts.cell_w), f32(t.cy * fonts.cell_h)}
+			target := cursor_px(t)
 			voff := f32(t.view_off)
 			sync.mutex_unlock(&t.mu)
 			if !n.anim_init {
@@ -781,14 +815,14 @@ draw_tab :: proc(tab: ^Tab, active: bool, blink: f32) {
 				flush(&ren.bg, fonts.atlas)
 			}
 			if !n.anim_init {
-				n.cur_vis = {f32(t.cx * fonts.cell_w), f32(t.cy * fonts.cell_h)}
+				n.cur_vis = cursor_px(t)
 				n.trail, n.cur_target = n.cur_vis, n.cur_vis
 				n.scroll_vis = f32(t.view_off)
 			}
 			sync.mutex_unlock(&t.mu)
 			draw_term(t, r, leaf_opts(n, n == ctx.tab.focus && ctx.active, ctx.blink))
 			draw_pane_extras(n, n == ctx.tab.focus && ctx.active)
-			if cfg.inactive_dim > 0 && (n != ctx.tab.focus || (app.dock_on && ctx.tab != current_tab())) && !ctx.tab.broadcast do dim_pane(n.rect, t.bg_color)
+			if cfg.inactive_dim > 0 && (n != ctx.tab.focus || ((app.dock_on || host_tab(ctx.tab).over_on) && ctx.tab != current_tab())) && !ctx.tab.broadcast do dim_pane(n.rect, t.bg_color)
 		}, &ctx)
 	scissor(0, 0, ren.width, ren.height)
 	draw_dividers(view_root(tab))
@@ -933,9 +967,11 @@ render :: proc() {
 		if cfg.animation && app.tab_prev >= 0 && app.tab_prev < len(app.tabs) && p < 1 && !(app.dock_on && dock_beside()) { // it would slide under the dock
 			set_offset(-app.tab_dir * p * f32(w))
 			draw_tab(app.tabs[app.tab_prev], false, blink)
+			draw_float(app.tabs[app.tab_prev], false, blink)
 			set_offset(app.tab_dir * (1 - p) * f32(w))
 		} else do set_offset(0)
-		draw_tab(front_tab(), !app.dock_focus, blink)
+		draw_tab(front_tab(), front_tab() == current_tab(), blink)
+		draw_float(front_tab(), !app.dock_focus, blink)
 		set_offset(0)
 		draw_dock(blink)
 		draw_overlay_ui(int(w), int(h))
@@ -993,6 +1029,7 @@ render :: proc() {
 
 send :: proc(s: string) {
 	current_tab().focus.splash = 0 // typing skips the launch animation
+	focused().pressed = app.now
 	send_to(focused(), s)
 }
 
@@ -1134,7 +1171,7 @@ jump_prompt :: proc(t: ^Term, dir: int) {
 		for m in t.marks do if m.prompt > top {target = m.prompt; break}
 	}
 	if target < 0 do return
-	scroll_view(t, int(top - target))
+	scroll_to(t, target, 0)
 	app.redraw = true
 }
 
@@ -1142,6 +1179,7 @@ jump_prompt :: proc(t: ^Term, dir: int) {
 resize_split :: proc(vertical: bool, delta: f32) {
 	n := current_tab().focus.parent
 	for n != nil && n.vertical != vertical do n = n.parent
+	if tab := current_tab().under; n == nil && tab != nil {float_resize(tab, vertical, delta); return}
 	if n == nil {dock_resize(vertical, delta); return}
 	n.ratio = clamp(n.ratio + delta, 0.1, 0.9)
 	layout()
@@ -1225,9 +1263,9 @@ run_action :: proc(b: Keybind) {
 	case .Pane_To_Tab:
 		pane_to_tab(b.arg)
 	case .Next_Tab:
-		switch_tab((app.cur + 1) % len(app.tabs))
+		switch_tab(tab_beside(1))
 	case .Prev_Tab:
-		switch_tab((app.cur + len(app.tabs) - 1) % len(app.tabs))
+		switch_tab(tab_beside(-1))
 	case .Goto_Tab:
 		switch_tab(b.arg - 1)
 	case .Resize_Left:
@@ -1281,6 +1319,14 @@ run_action :: proc(b: Keybind) {
 		move_tab(app.cur, app.cur - 1)
 	case .Move_Tab_Right:
 		move_tab(app.cur, app.cur + 1)
+	case .Group_Tab:
+		group_ask(.Join)
+	case .Rename_Group:
+		group_ask(.Rename)
+	case .Group_Color, .Fold_Group, .Ungroup, .Move_Group_Left, .Move_Group_Right:
+		group_action(b.action)
+	case .Toggle_Float:
+		float_toggle()
 	case .Sort_Tabs:
 		sort_tabs()
 	case .Close_Other_Tabs:
@@ -1297,6 +1343,10 @@ run_action :: proc(b: Keybind) {
 		hints_open(.Open)
 	case .Copy_Mode:
 		copy_open()
+	case .Fold_Output:
+		fold_toggle(t)
+	case .Fold_All:
+		fold_all(t)
 	case .Select_Output:
 		select_output(t)
 	case .Copy_Output:
@@ -1377,27 +1427,32 @@ Focus_Search :: struct {
 }
 
 focus_dir :: proc(dir: [2]int) {
-	if n := pane_beside(dir); n != nil do focus_node(n)
+	n := pane_beside(dir)
+	if tab := current_tab(); n == nil && tab.under != nil do n = tab.under.focus // off the floating pane there is always the one below
+	if n != nil do focus_node(n)
 }
 
-pane_beside :: proc(dir: [2]int) -> ^Node {
+// within: only among these panes, else among all in the window.
+pane_beside :: proc(dir: [2]int, within: ^Node = nil) -> ^Node {
 	tab := current_tab()
 	fs := Focus_Search {
 		from = tab.focus.rect,
 		dir  = dir,
 		dist = max(int),
 	}
-	for_visible(proc(n: ^Node, data: rawptr) {
-			fs := (^Focus_Search)(data)
-			a, b := fs.from, n.rect
-			ac := [2]int{a.x + a.w / 2, a.y + a.h / 2}
-			bc := [2]int{b.x + b.w / 2, b.y + b.h / 2}
-			d := [2]int{bc.x - ac.x, bc.y - ac.y}
-			along := d.x * fs.dir.x + d.y * fs.dir.y
-			if along <= 0 do return
-			dist := along + 2 * abs(d.x * fs.dir.y + d.y * fs.dir.x)
-			if dist < fs.dist {fs.dist = dist; fs.best = n}
-		}, &fs)
+	look :: proc(n: ^Node, data: rawptr) {
+		fs := (^Focus_Search)(data)
+		a, b := fs.from, n.rect
+		ac := [2]int{a.x + a.w / 2, a.y + a.h / 2}
+		bc := [2]int{b.x + b.w / 2, b.y + b.h / 2}
+		d := [2]int{bc.x - ac.x, bc.y - ac.y}
+		along := d.x * fs.dir.x + d.y * fs.dir.y
+		if along <= 0 do return
+		dist := along + 2 * abs(d.x * fs.dir.y + d.y * fs.dir.x)
+		if dist < fs.dist {fs.dist = dist; fs.best = n}
+	}
+	if within != nil do for_leaves(within, look, &fs)
+	else do for_visible(look, &fs)
 	return fs.best
 }
 
@@ -1412,14 +1467,8 @@ search_step :: proc(dir: int) {
 	if !ok do return
 	app.search_cur = pos
 	if !t.use_alt {
-		top, bot := view_abs(t, 0), view_abs(t, t.rows - 1)
-		if pos[0] < top || pos[0] > bot {
-			t.view_off = clamp(
-				int(t.total_pushed + i64(t.rows / 2) - pos[0]),
-				0,
-				t.primary.count - t.rows,
-			)
-		}
+		fold_reveal(t, pos[0])
+		if y, _ := view_y(view_of(t, t.view_off), pos[0]); y < 0 || y >= i64(t.rows) do scroll_to(t, pos[0], t.rows / 2)
 	}
 	app.redraw = true
 }
@@ -1451,7 +1500,10 @@ search_key :: proc(e: sdl.KeyboardEvent) {
 		t := app.copy.term
 		app.search_on = false
 		sync.mutex_lock(&t.mu)
-		if e.key != sdl.K_ESCAPE && app.search_count > 0 do app.copy.at = app.search_cur
+		if e.key != sdl.K_ESCAPE && app.search_count > 0 {
+			app.copy.at = app.search_cur
+			if !t.use_alt do fold_reveal(t, app.search_cur[0])
+		}
 		copy_sync()
 		sync.mutex_unlock(&t.mu)
 		ime_pause(true)
@@ -1618,6 +1670,14 @@ pane_at :: proc(px, py: int) -> ^Node {
 		n:    ^Node,
 	}
 	h := Hit{px, py, nil}
+	if e, inside := float_edges_at(px, py); inside || e != {} { 	// what is below it is covered
+		for_leaves(view_root(front_float()), proc(n: ^Node, data: rawptr) {
+			h := (^Hit)(data)
+			r := n.rect
+			if h.x >= r.x && h.x < r.x + r.w && h.y >= r.y && h.y < r.y + r.h do h.n = n
+		}, &h)
+		return h.n
+	}
 	for_visible(proc(n: ^Node, data: rawptr) {
 			h := (^Hit)(data)
 			r := n.rect
@@ -1643,18 +1703,25 @@ divider_at :: proc(n: ^Node, px, py: int) -> ^Node {
 }
 
 pane_divider_at :: proc(px, py: int) -> ^Node {
+	if e, inside := float_edges_at(px, py); inside || e != {} do return divider_at(view_root(front_float()), px, py)
 	if d := divider_at(view_root(front_tab()), px, py); d != nil || !app.dock_on do return d
 	return divider_at(view_root(app.dock), px, py)
 }
 
 cell_at :: proc(n: ^Node, px, py: int) -> (int, int) {
 	t := n.term
-	x := (px - n.rect.x - cfg.padding) / fonts.cell_w
-	y := (py - n.rect.y - cfg.padding) / fonts.cell_h
-	return clamp(x, 0, t.cols - 1), clamp(y, 0, t.rows - 1)
+	x := clamp((px - n.rect.x - cfg.padding) / fonts.cell_w, 0, t.cols - 1)
+	y := clamp((py - n.rect.y - cfg.padding) / fonts.cell_h, 0, t.rows - 1)
+	sync.mutex_lock(&t.mu)
+	defer sync.mutex_unlock(&t.mu)
+	return x, region_row(t, x, y, py - n.rect.y - cfg.padding)
 }
 
 mouse_report :: proc(t: ^Term, button, x, y: int, press: bool, motion := false) {
+	y := y
+	sync.mutex_lock(&t.mu)
+	if len(t.folds) > 0 && !t.use_alt do y = clamp(int(view_abs(t, y) - t.total_pushed), 0, t.rows - 1) // the row the program knows
+	sync.mutex_unlock(&t.mu)
 	mod := sdl.GetModState()
 	b := button
 	if mod & sdl.KMOD_SHIFT != {} do b += 4
@@ -1782,7 +1849,7 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	if e.down && app.palette_on && palette_click(px, py) {app.palette_press = true; return}
 	if e.down && agent_sidebar_visible() && agent_sidebar_click(px, py) do return
 	if e.down && agent_panel_click(px, py) do return
-	if (app.tabbar_h > 0 && py < app.tabbar_h) || (!e.down && app.tab_drag >= 0) {
+	if (app.tabbar_h > 0 && py < app.tabbar_h && app.float_drag == {}) || (!e.down && (app.tab_drag >= 0 || app.group_drag != nil)) {
 		w, h: c.int
 		_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
 		tabbar_button(e, px, int(w))
@@ -1790,8 +1857,10 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	}
 	if e.button == 1 {
 		if e.down {
+			if float_press(px, py) do return
 			if on_dock_divider(px, py) {app.dock_drag = true; app.redraw = true; return}
 			if d := pane_divider_at(px, py); d != nil {app.drag = d; app.redraw = true; return}
+		} else if app.float_drag != {} {app.float_drag = {}; app.redraw = true; return
 		} else if app.dock_drag {app.dock_drag = false; app.redraw = true; return
 		} else if app.drag != nil {app.drag = nil; app.redraw = true; return}
 	}
@@ -1808,6 +1877,7 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	if e.button == 1 && e.down && extras_click(n, px, py) do return
 	if e.down && current_tab().focus != n do focus_node(n)
 	t := n.term
+	if e.down do t.pressed = app.now
 	x, y := cell_at(n, px, py)
 	mod := sdl.GetModState()
 	btn := 0 if e.button == 1 else 1 if e.button == 2 else 2
@@ -1880,6 +1950,7 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 		app.redraw = true
 	}
 	if app.sb_drag != nil {scrollbar_drag_to(app.sb_drag, py); return}
+	if app.float_drag != {} {float_drag_to(px, py); return}
 	if app.dock_drag {dock_drag_to(px, py); return}
 	if app.drag != nil {
 		n := app.drag
@@ -1889,7 +1960,10 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 		return
 	}
 	if e.state == {} {
-		if pane_at(px, py) != nil do pointer_update(px, py)
+		if e, _ := float_edges_at(px, py); e != {} {
+			_ = sdl.SetCursor(system_cursor(float_cursor(e)))
+			app.redraw = true // the × lights up
+		} else if pane_at(px, py) != nil do pointer_update(px, py)
 		else do _ = sdl.SetCursor(app.cursor_default)
 	}
 	leaf := current_tab().focus
@@ -1931,7 +2005,7 @@ click_to_move :: proc(t: ^Term, x, y: int) {
 		t.view_off == 0 &&
 		view_abs(t, y) >= t.marks[len(t.marks) - 1].prompt &&
 		t.mouse_mode == 0
-	delta := (y - t.cy) * t.cols + (x - t.cx)
+	delta := (int(view_abs(t, y) - screen_top_abs(t)) - t.cy) * t.cols + (x - t.cx)
 	app_cursor := t.app_cursor
 	sync.mutex_unlock(&t.mu)
 	if !at_prompt || delta == 0 || abs(delta) > 2000 do return
@@ -1977,24 +2051,32 @@ process_wake :: proc() {
 	sync.atomic_store(&wake_pending, false)
 	ctl_process()
 	if sync.atomic_exchange(&quick_toggle, false) {
-		if app.quick_hidden do quick_show()
+		sync.mutex_lock(&quick_mu)
+		token := quick_token
+		quick_token = ""
+		sync.mutex_unlock(&quick_mu)
+		if app.quick_hidden do quick_show(token)
 		else do quick_hide()
+		delete(token)
 	}
 	requests_tick()
 	background_take()
 	pointer_refresh()
 	if sync.atomic_exchange(&config_dirty, false) && config_file_mtime() != config_mtime do apply_config()
 	dead := make([dynamic]^Node, context.temp_allocator)
+	asks := make([dynamic]^Term, context.temp_allocator)
 	Ctx :: struct {
 		dead:    ^[dynamic]^Node,
+		asks:    ^[dynamic]^Term,
 		visible: bool,
 		tab:     ^Tab,
 	}
 	for tab, ti in all_tabs() {
-		ctx := Ctx{&dead, on_screen(ti), tab}
-		progress := tab.progress
-		tab.progress = {}
-		defer if tab.progress != progress do app.redraw = true
+		host := host_tab(tab)
+		ctx := Ctx{&dead, &asks, on_screen(ti), host}
+		progress := host.progress
+		if host == tab do tab.progress = {}
+		defer if host.progress != progress do app.redraw = true
 		for_leaves(
 			tab.root,
 			proc(n: ^Node, data: rawptr) {
@@ -2003,6 +2085,11 @@ process_wake :: proc() {
 				sync.mutex_lock(&t.mu)
 				defer sync.mutex_unlock(&t.mu)
 				if t.exited do append(ctx.dead, n)
+				if t.token_id != "" do append(ctx.asks, t)
+				if t.sel_stale {
+					t.sel_stale = false
+					if app.sel.term == t do app.sel = {}
+				}
 				if progress_rank(t.progress) > progress_rank(ctx.tab.progress) do ctx.tab.progress = t.progress
 				held := t.sync_output && time.duration_seconds(time.tick_since(t.sync_since)) < 1
 				if t.dirty && ctx.visible && !held do app.redraw = true
@@ -2049,6 +2136,7 @@ process_wake :: proc() {
 			&ctx,
 		)
 	}
+	for t in asks do activation_serve(t)
 	for n in dead do close_pane(n)
 	if app.running && len(app.tabs) > 0 {
 		t := focused()
@@ -2202,6 +2290,7 @@ main :: proc() {
 	}
 	_ = sdl.ShowWindow(app.window)
 	_ = sdl.SyncWindow(app.window) // SetWindowSize is asynchronous in SDL3: commit it before the first pane is sized
+	when ODIN_OS == .Linux do _ = os.unset_env("XDG_ACTIVATION_TOKEN") // SDL has used it up; not for the programs in the panes
 	if !(cfg.restore_session && len(app.exec_argv) == 0 && !app.quick && session_restore()) do new_tab()
 	if len(app.tabs) == 0 {fmt.eprintln("kuraokami: failed to spawn shell"); os.exit(1)}
 	_ = sdl.StartTextInput(app.window)
@@ -2213,7 +2302,14 @@ main :: proc() {
 		_ = sdl.SetWindowSize(app.window, 1100, 420)
 		_ = sdl.SetWindowMinimumSize(app.window, 1100, 420)
 		_ = sdl.SetWindowPosition(app.window, sdl.WINDOWPOS_CENTERED, 0) // top-center where allowed (X11); WM decides on Wayland
-		quick_listen(proc() {sync.atomic_store(&quick_toggle, true); push_wake()})
+		quick_listen(proc(token: string) {
+			sync.mutex_lock(&quick_mu)
+			delete(quick_token)
+			quick_token = strings.clone(token)
+			sync.mutex_unlock(&quick_mu)
+			sync.atomic_store(&quick_toggle, true)
+			push_wake()
+		})
 	}
 
 	for app.running {
@@ -2241,7 +2337,7 @@ main :: proc() {
 		if sms := season_tick(); sms >= 0 do timeout = sms if timeout < 0 else min(timeout, sms)
 		// Running agents: re-check once a second (working -> idle needs time to pass). No agents, no wakeups.
 		if ams := agent_tick(); ams >= 0 do timeout = ams if timeout < 0 else min(timeout, ams)
-		for ms in ([?]i32{scrollbar_tick(), progress_tick(), event_tick()}) do if ms >= 0 do timeout = ms if timeout < 0 else min(timeout, ms)
+		for ms in ([?]i32{scrollbar_tick(), progress_tick(), event_tick(), activation_tick()}) do if ms >= 0 do timeout = ms if timeout < 0 else min(timeout, ms)
 		got := sdl.WaitEvent(&ev) if timeout < 0 else sdl.WaitEventTimeout(&ev, timeout)
 		app.now = now_s()
 		if got {

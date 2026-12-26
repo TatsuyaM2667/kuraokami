@@ -1,52 +1,9 @@
 package kuraokami
 
-import "core:c"
-import "core:dynlib"
 import sdl "vendor:sdl3"
 
 // Blur behind the translucent window on Wayland: ext-background-effect-v1 (GNOME 51, Plasma 6.7) or KWin's
-// older org_kde_kwin_blur. SDL has no API for it, so this speaks to the compositor on SDL's connection,
-// with an own event queue (SDL's events are never dispatched from here). libwayland is already loaded by
-// SDL; looking the functions up at runtime keeps it out of the binary's dependencies.
-
-@(private = "file")
-Message :: struct {
-	name, signature: cstring,
-	types:           [^]^Interface,
-}
-@(private = "file")
-Interface :: struct {
-	name:         cstring,
-	version:      c.int,
-	method_count: c.int,
-	methods:      [^]Message,
-	event_count:  c.int,
-	events:       [^]Message,
-}
-@(private = "file")
-Argument :: struct #raw_union {
-	u: u32,
-	i: i32,
-	s: cstring,
-	o: rawptr,
-}
-
-@(private = "file")
-Wayland :: struct {
-	wl_display_create_queue:         proc "c" (d: rawptr) -> rawptr,
-	wl_display_roundtrip_queue:      proc "c" (d, q: rawptr) -> c.int,
-	wl_proxy_create_wrapper:         proc "c" (p: rawptr) -> rawptr,
-	wl_proxy_wrapper_destroy:        proc "c" (p: rawptr),
-	wl_proxy_set_queue:              proc "c" (p, q: rawptr),
-	wl_proxy_add_listener:           proc "c" (p: rawptr, impl: rawptr, data: rawptr) -> c.int,
-	wl_proxy_marshal_array_flags:    proc "c" (p: rawptr, op: u32, i: ^Interface, version, flags: u32, args: [^]Argument) -> rawptr,
-	wl_proxy_destroy:                proc "c" (p: rawptr),
-	wl_registry_interface:           ^Interface,
-	wl_compositor_interface:         ^Interface,
-	wl_region_interface:             ^Interface,
-	wl_surface_interface:            ^Interface,
-	__handle:                        dynlib.Library,
-}
+// older org_kde_kwin_blur.
 
 @(private = "file")
 Found :: struct {
@@ -55,13 +12,11 @@ Found :: struct {
 }
 
 @(private = "file")
-wl: Wayland
+types: [8]^Wl_Interface
 @(private = "file")
-types: [8]^Interface
+ext_manager_methods, ext_surface_methods, ext_manager_events, kde_manager_methods, kde_blur_methods: [3]Wl_Message
 @(private = "file")
-ext_manager_methods, ext_surface_methods, ext_manager_events, kde_manager_methods, kde_blur_methods: [3]Message
-@(private = "file")
-ext_manager, ext_surface, kde_manager, kde_blur: Interface
+ext_manager, ext_surface, kde_manager, kde_blur: Wl_Interface
 @(private = "file")
 effect, effect_surface: rawptr // the blur object and the wl_surface it belongs to
 @(private = "file")
@@ -78,12 +33,10 @@ on_global :: proc "c" (data, registry: rawptr, name: u32, iface: cstring, versio
 	}
 }
 @(private = "file")
-on_global_remove :: proc "c" (data, registry: rawptr, name: u32) {}
-@(private = "file")
 on_capabilities :: proc "c" (data, manager: rawptr, flags: u32) {globals.blur = flags & 1 != 0}
 
 @(private = "file")
-registry_listener := [2]rawptr{rawptr(on_global), rawptr(on_global_remove)}
+registry_listener := [2]rawptr{rawptr(on_global), rawptr(wl_no_event)}
 @(private = "file")
 manager_listener := [1]rawptr{rawptr(on_capabilities)}
 
@@ -97,20 +50,19 @@ window_blur :: proc(window: ^sdl.Window, on: bool) -> bool {
 }
 
 wayland_blur :: proc(display, surface: rawptr, on: bool) -> bool {
-	DESTROY :: 1 // WL_MARSHAL_FLAG_DESTROY
 	if effect != nil && (!on || effect_surface != surface) {
 		if kde != nil {
-			gone := [1]Argument{{o = effect_surface}}
+			gone := [1]Wl_Argument{{o = effect_surface}}
 			wl.wl_proxy_marshal_array_flags(kde, 1, nil, 1, 0, &gone[0])
 		}
 		op := u32(2) if globals.ext == 0 else 0 // release / destroy
-		wl.wl_proxy_marshal_array_flags(effect, op, nil, 1, DESTROY, nil)
+		wl.wl_proxy_marshal_array_flags(effect, op, nil, 1, WL_DESTROY, nil)
 		effect, effect_surface = nil, nil
 	}
 	if !on do return true
 	if effect != nil do return true
-	if wl.__handle == nil {
-		if n, ok := dynlib.initialize_symbols(&wl, "libwayland-client.so.0"); !ok || n < 12 {wl = {}; return false}
+	if !wl_load() do return false
+	if types[0] == nil {
 		types = {&ext_surface, wl.wl_surface_interface, wl.wl_region_interface, &kde_blur, wl.wl_surface_interface, nil, nil, nil}
 		ext_manager_methods = {{"destroy", "", nil}, {"get_background_effect", "no", &types[0]}, {}}
 		ext_manager_events[0] = {"capabilities", "u", &types[5]}
@@ -122,44 +74,33 @@ wayland_blur :: proc(display, surface: rawptr, on: bool) -> bool {
 		kde_manager = {"org_kde_kwin_blur_manager", 1, 2, &kde_manager_methods[0], 0, nil}
 		kde_blur = {"org_kde_kwin_blur", 1, 3, &kde_blur_methods[0], 0, nil}
 	}
-	queue := wl.wl_display_create_queue(display) // stays: the manager keeps receiving events on it
-	wrapped := wl.wl_proxy_create_wrapper(display)
-	if queue == nil || wrapped == nil do return false
-	defer wl.wl_proxy_wrapper_destroy(wrapped)
-	wl.wl_proxy_set_queue(wrapped, queue)
-	new_id: [1]Argument
-	registry := wl.wl_proxy_marshal_array_flags(wrapped, 1, wl.wl_registry_interface, 1, 0, &new_id[0]) // get_registry
+	globals = {}
+	queue, registry := wl_globals(display, &registry_listener) // the queue stays: the manager keeps receiving events on it
 	if registry == nil do return false
 	defer wl.wl_proxy_destroy(registry)
-	globals = {}
-	wl.wl_proxy_add_listener(registry, &registry_listener, nil)
-	if wl.wl_display_roundtrip_queue(display, queue) < 0 do return false
+	new_id: [1]Wl_Argument
 	if globals.compositor == 0 || (globals.ext == 0 && globals.kde == 0) do return false
-	bind :: proc(registry: rawptr, name: u32, i: ^Interface) -> rawptr {
-		a := [4]Argument{{u = name}, {s = i.name}, {u = 1}, {o = nil}}
-		return wl.wl_proxy_marshal_array_flags(registry, 0, i, 1, 0, &a[0])
-	}
-	manager := bind(registry, globals.ext if globals.ext != 0 else globals.kde, &ext_manager if globals.ext != 0 else &kde_manager)
+	manager := wl_bind(registry, globals.ext if globals.ext != 0 else globals.kde, &ext_manager if globals.ext != 0 else &kde_manager)
 	if manager == nil do return false
 	kde = manager if globals.ext == 0 else nil
 	if globals.ext != 0 {
 		wl.wl_proxy_add_listener(manager, &manager_listener, nil)
 		if wl.wl_display_roundtrip_queue(display, queue) < 0 || !globals.blur do return false
 	}
-	compositor := bind(registry, globals.compositor, wl.wl_compositor_interface)
+	compositor := wl_bind(registry, globals.compositor, wl.wl_compositor_interface)
 	if compositor == nil do return false
 	defer wl.wl_proxy_destroy(compositor)
-	a := [2]Argument{{o = nil}, {o = surface}}
+	a := [2]Wl_Argument{{o = nil}, {o = surface}}
 	effect = wl.wl_proxy_marshal_array_flags(manager, 1 if globals.ext != 0 else 0, &ext_surface if globals.ext != 0 else &kde_blur, 1, 0, &a[0])
 	effect_surface = surface
 	if effect == nil do return false
 	// The compositor clips the region to the window, so it never has to follow a resize.
 	region := wl.wl_proxy_marshal_array_flags(compositor, 1, wl.wl_region_interface, 1, 0, &new_id[0])
-	whole := [4]Argument{{i = 0}, {i = 0}, {i = max(i32)}, {i = max(i32)}}
+	whole := [4]Wl_Argument{{i = 0}, {i = 0}, {i = max(i32)}, {i = max(i32)}}
 	wl.wl_proxy_marshal_array_flags(region, 1, nil, 1, 0, &whole[0])
-	set := [1]Argument{{o = region}}
+	set := [1]Wl_Argument{{o = region}}
 	wl.wl_proxy_marshal_array_flags(effect, 1, nil, 1, 0, &set[0])
-	wl.wl_proxy_marshal_array_flags(region, 0, nil, 1, DESTROY, nil)
+	wl.wl_proxy_marshal_array_flags(region, 0, nil, 1, WL_DESTROY, nil)
 	if globals.ext == 0 do wl.wl_proxy_marshal_array_flags(effect, 0, nil, 1, 0, nil) // org_kde_kwin_blur.commit
 	return true // shown with the next frame's wl_surface.commit
 }

@@ -726,7 +726,7 @@ pointer_command :: proc(t: ^Term, rest: string) {
 
 // A program changed the shape while the mouse was still.
 pointer_refresh :: proc() {
-	if len(app.tabs) == 0 || app.selecting || app.drag != nil || app.dock_drag || app.sb_drag != nil do return
+	if len(app.tabs) == 0 || app.selecting || app.drag != nil || app.dock_drag || app.float_drag != {} || app.sb_drag != nil do return
 	px, py := int(app.mouse_px[0]), int(app.mouse_px[1])
 	n := pane_at(px, py)
 	if n == nil do return
@@ -751,9 +751,12 @@ pointer_update :: proc(px, py: int) {
 	sync.mutex_unlock(&n.term.mu)
 	cursor := app.cursor_default
 	if app.pointer != 0 {
-		id := POINTERS[app.pointer - 1].cursor
-		if app.cursors[id] == nil do app.cursors[id] = sdl.CreateSystemCursor(id)
-		if app.cursors[id] != nil do cursor = app.cursors[id]
+		if c := system_cursor(POINTERS[app.pointer - 1].cursor); c != nil do cursor = c
 	}
 	_ = sdl.SetCursor(cursor)
+}
+
+system_cursor :: proc(id: sdl.SystemCursor) -> ^sdl.Cursor {
+	if app.cursors[id] == nil do app.cursors[id] = sdl.CreateSystemCursor(id)
+	return app.cursors[id]
 }

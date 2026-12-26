@@ -49,6 +49,7 @@ fade :: proc(c: u32, a: f32) -> [4]u8 {return rgba(c, u8(clamp(a, 0, 1) * 255))}
 draw_splashes :: proc() {
 	if len(app.tabs) == 0 do return
 	for_visible(proc(n: ^Node, _: rawptr) {
+		if o := front_float(); o != nil && !contains_leaf(o.root, n) do return // drawn last, it would cover it
 		if n.splash > 0 && app.now - n.splash < SPLASH_LEN do draw_splash(n)
 	}, nil)
 }

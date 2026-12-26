@@ -224,7 +224,7 @@ agent_tick :: proc() -> i32 {
 	working := false
 	focused_win := sdl.GetKeyboardFocus() == app.window
 	for r in rows {
-		tab := all_tabs()[r.tab]
+		tab := host_tab(all_tabs()[r.tab])
 		if urgency[r.state] > urgency[tab.agent_state] {
 			tab.agent_state = r.state
 			tab.agent_kind, tab.agent_initial = agent_kind(r.name)
@@ -428,8 +428,9 @@ agent_sidebar_click :: proc(px, py: int) -> bool {
 }
 
 focus_pane :: proc(tab: int, n: ^Node) {
-	if tab < len(app.tabs) do switch_tab(tab)
-	else do app.dock_on = true
+	to := host_tab(all_tabs()[tab])
+	if to == app.dock do app.dock_on = true
+	else do for t, i in app.tabs do if t == to do switch_tab(i)
 	focus_node(n)
 	layout() // a zoomed pane only stays zoomed while it has the focus
 }
@@ -522,6 +523,7 @@ USAGE_CTL :: `usage: kuraokami ctl <command>
   focus <id>                 switch to a pane
   split <id> right|down [command...]   split a pane (optionally running a command); prints the new id
   dock [command...]          open the dock (optionally running a command) or show it; prints its id
+  float [command...]         open the floating pane of the tab (optionally running a command) or show it; prints its id
   tile                       gather all running agents into one tab, tiled as a grid
   zoom <id>                  blow a pane up to the whole tab / back
   wait <id> <state> [secs]   block until the pane reaches a state (default 600 s)
@@ -544,7 +546,10 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		strings.write_string(&b, "id\ttab\tstate\tagent\tcwd\ttitle\n")
 		Ctx :: struct {b: ^strings.Builder, tab: string}
 		for tab, ti in all_tabs() {
-			ctx := Ctx{&b, "dock" if tab == app.dock else fmt.tprint(ti + 1)}
+			name := fmt.tprint(ti + 1)
+			if tab == app.dock do name = "dock"
+			for t, k in app.tabs do if t.over == tab do name = fmt.tprintf("%d:float", k + 1)
+			ctx := Ctx{&b, name}
 			for_leaves(tab.root, proc(n: ^Node, data: rawptr) {
 				ctx := (^Ctx)(data)
 				t := n.term
@@ -583,7 +588,7 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		return fmt.tprintf("%d\n", t.pane_id), false
 	case "attach": // sent by a new `kuraokami` that finds this one without a window
 		if app.quick || !app.quick_hidden do return "error: this window is open\n", false
-		quick_show()
+		quick_show(a[1] if len(a) > 1 else "")
 		return "ok\n", false
 	case "send", "submit":
 		n, _, err := pane(a)
@@ -625,6 +630,13 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		app.dock_on = true
 		layout()
 		return fmt.tprintf("%d\n", app.dock.focus.term.pane_id), false
+	case "float":
+		tab := front_tab()
+		if tab.over != nil && len(a) > 1 do return "error: the floating pane is already open\n", false
+		if tab.over == nil && float_open(a[1:] if len(a) > 1 else nil) == nil do return "error: could not start\n", false
+		focus_node(tab.over.focus)
+		layout()
+		return fmt.tprintf("%d\n", tab.over.focus.term.pane_id), false
 	case "tile":
 		agents_tile()
 		return "ok\n", false

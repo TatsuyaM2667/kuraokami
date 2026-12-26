@@ -15,8 +15,11 @@ swap_leaves :: proc(a, b: ^Node) {
 
 swap_pane :: proc(dir: [2]int) {
 	tab := current_tab()
-	n := pane_beside(dir)
-	if n == nil || !contains_leaf(tab.root, n) do return // the edge, or the dock on the other side of it
+	n := pane_beside(dir, view_root(tab))
+	if n == nil {
+		if tab.under != nil do float_nudge(tab.under, dir)
+		return
+	}
 	swap_leaves(tab.focus, n)
 	layout()
 }
@@ -37,21 +40,23 @@ join_leaf :: proc(tab: ^Tab, leaf: ^Node) {
 // Tab numbers count from 1; 0 is a new tab.
 pane_to_tab :: proc(number: int) {
 	if app.dock_focus {show_toast("ドックのペインは移動できません"); return}
-	tab, from := front_tab(), app.cur
+	tab, from := current_tab(), app.cur // the floating pane can go into the tab below it, too
+	floats := tab.under != nil
 	if number < 0 || number > len(app.tabs) {show_toast(fmt.tprintf("タブ %d はありません", number)); return}
-	if number - 1 == from || (number == 0 && tab.root == tab.focus) do return // it is there already
+	if !floats && (number - 1 == from || (number == 0 && tab.root == tab.focus && tab.over == nil)) do return // it is there already
 	target := app.tabs[number - 1] if number > 0 else nil
 	leaf := tab.focus
 	if !detach_leaf(tab, leaf) {
-		delete(tab.name)
-		free(tab)
-		ordered_remove(&app.tabs, from)
+		if floats do float_drop(tab.under)
+		else do tab_emptied(from)
 	}
 	if target == nil {
 		target = new(Tab)
 		target.root, target.focus = leaf, leaf
+		target.group = app.tabs[from].group
 		inject_at(&app.tabs, from + 1, target)
 	} else do join_leaf(target, leaf)
+	target.over_focus = false
 	for t, i in app.tabs do if t == target do app.cur = i
 	app.tab_prev = -1
 	layout()

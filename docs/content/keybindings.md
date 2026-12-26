@@ -20,6 +20,8 @@
 | `Ctrl+Shift+X` | `copy_mode` | キーボードだけで移動・選択・コピー |
 | `Ctrl+Shift+S` | `select_output` | 見えているコマンドの出力を選択。もう一度押すと 1 つ前 |
 | `Ctrl+Shift+Alt+C` | `copy_output` | 直前のコマンドの出力をコピー |
+| `Ctrl+Shift+H` | `fold_output` | 見えているコマンドの出力を折りたたむ / 開く |
+| `Ctrl+Shift+Alt+H` | `fold_all` | 終わったコマンドの出力をすべて折りたたむ / 開く |
 
 ### タブとペイン
 
@@ -36,6 +38,8 @@
 | `Ctrl+Tab` / `Ctrl+PageDown` / `Ctrl+Shift+→` | `next_tab` | 次のタブ |
 | `Ctrl+Shift+Tab` / `Ctrl+PageUp` / `Ctrl+Shift+←` | `prev_tab` | 前のタブ |
 | `Alt+1`〜`9` / `Ctrl+Shift+1`〜`9` | `goto_tab:N` | N 番目のタブ |
+| `Ctrl+Shift+I` | `toggle_float` | 浮かぶペインを開く / 隠す |
+| — | `group_tab` | 今のタブをグループに入れる |
 
 ### スクロールと検索
 
@@ -90,7 +94,7 @@ macOS では、これに加えて `Cmd+C` `Cmd+V` `Cmd+T` `Cmd+W` `Cmd+D`（右�
 | ホイール | スクロール（全画面アプリでは矢印キーとして送る） |
 | `Shift` + ドラッグ | マウスを使うアプリ（vim など）の中でも選択する |
 | 右端のスクロールバー | クリック・ドラッグで移動 |
-| 余白の印（コマンドの成否） | クリックでそのコマンドの出力を選択 |
+| 余白の印（コマンドの成否） | クリックでそのコマンドの出力を選択。`Ctrl` + クリックで折りたたむ / 開く |
 | プロンプト上をクリック | カーソルをそこへ移動（`cursor-click-to-move`） |
 
 ## 割り当てを変える
@@ -177,6 +181,9 @@ keybind = ctrl+a>b=broadcast_input
 | `agents_tile` `toggle_zoom` `next_unread` `notifications` `agent_worktree` | エージェントを並べる・最大化・通知・worktree |
 | `detach_window` | ウィンドウを閉じて動かし続ける |
 | `broadcast_input` `toggle_recording` | 同時入力・録画 |
+| `group_tab` `rename_group` `group_color` `fold_group` `ungroup` `move_group_left` `move_group_right` | タブグループ（既定のキーはない） |
+| `fold_output` `fold_all` | コマンドの出力の折りたたみ |
+| `toggle_float` | 浮かぶペイン |
 | `toggle_dock` | ドック |
 | `settings` `edit_keys` | 設定とキー割り当ての画面 |
 | `unbind` | 既定の割り当てを外す |

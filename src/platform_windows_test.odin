@@ -92,7 +92,7 @@ test_windows_pipe :: proc(tt: ^testing.T) {
 	@(static) toggled: ^bool
 	toggled = &hit
 	defer toggled = nil
-	testing.expect(tt, quick_listen(proc() {toggled^ = true}))
+	testing.expect(tt, quick_listen(proc(token: string) {toggled^ = true}))
 	testing.expect(tt, quick_send_toggle())
 	for _ in 0 ..< 100 do if !hit do time.sleep(10 * time.Millisecond)
 	testing.expect(tt, hit)

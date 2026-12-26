@@ -16,6 +16,8 @@
 | [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) | 曖昧さのないキー入力 |
 | [Mouse pointer shapes](https://sw.kovidgoyal.net/kitty/pointer-shapes/) | マウスポインタの形（OSC 22） |
 | [kitty: docks](https://sw.kovidgoyal.net/kitty/layouts/#docks)、[launch wrapper / watchers](https://sw.kovidgoyal.net/kitty/launch/) | ドック、コンテナの引き継ぎ、イベントの参考 |
+| [Smooth scrolling](https://github.com/kovidgoyal/kitty/blob/master/docs/smooth-scrolling-protocol.rst)、[Requesting XDG activation tokens](https://github.com/kovidgoyal/kitty/blob/master/docs/misc-protocol.rst) | 画面の一部のなめらかスクロール（OSC 2254）、フォーカスの受け渡し（OSC 5524） |
+| [XDG activation](https://wayland.app/protocols/xdg-activation-v1) | Wayland のフォーカスの受け渡し |
 | [In-band window resize](https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83) | 大きさの通知（mode 2048） |
 | [Synchronized output](https://gist.github.com/christianparpart/d8a62cc1ab659194337d73e399004036) | mode 2026 |
 | [OSC 8 hyperlinks](https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda) | ターミナルのリンク |

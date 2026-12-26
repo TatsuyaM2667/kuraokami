@@ -107,11 +107,11 @@ images_on_screen :: proc(t: ^Term) -> map[u32]bool {
 	seen := make(map[u32]bool, 0, context.temp_allocator)
 	g := &t.gfx
 	for id, img in g.images do if img.virt do seen[id] = true
-	top := view_abs(t, 0)
+	view := view_of(t, t.view_off)
 	idx := place_index(g)
 	for p in g.placements {
 		row, _, virt, ok := place_resolve(g, idx, p)
-		if ok && (virt != 0 || (row + i64(p.rows) > top && row < top + i64(t.rows))) do seen[p.img] = true
+		if ok && (virt != 0 || view_has(t, view, row, p.rows)) do seen[p.img] = true
 	}
 	return seen
 }

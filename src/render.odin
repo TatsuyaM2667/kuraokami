@@ -581,16 +581,16 @@ image_texture :: proc(img: ^Image) -> u32 {
 	return img.tex
 }
 
-draw_images :: proc(t: ^Term, r: Rect, off: int, frac: f32, neg: bool, idx: map[u64]int, phs: map[u32][2]f32) {
+draw_images :: proc(t: ^Term, s: ^Snap, r: Rect, neg: bool, idx: map[u64]int, phs: map[u32][2]f32) {
 	g := &t.gfx
-	top := view_abs_at(t, off, 0)
+	view, frac := view_of(t, s.off), s.frac
 	cw, ch := f32(fonts.cell_w), f32(fonts.cell_h)
 	for p in g.placements {
 		if (p.z < 0) != neg do continue
 		row, col, virt, found := place_resolve(g, idx, p)
 		if !found do continue
-		y := row - top
-		if virt == 0 && (y + i64(p.rows) <= -1 || y >= i64(t.rows)) do continue
+		y, shown := view_y(view, row)
+		if virt == 0 && (!shown || y + i64(p.rows) <= -1 || y >= i64(t.rows) || region_owner(t, s.shifted, row, col, p) != s.part) do continue
 		img, ok := g.images[p.img]
 		if !ok do continue
 		x0 := f32(r.x) + f32(col) * cw
@@ -679,6 +679,10 @@ Snap :: struct {
 	off:            int,
 	frac, vis:      f32,
 	y0:             int,
+	top:            i64, // line of the first row of the screen
+	shifted:        []Region, // drawn on their own, moved by some pixels
+	part:           int, // 0: the pane, else 1 + index in shifted
+	cursor_here:    bool,
 }
 
 snap_take :: proc(t: ^Term, o: Draw_Opts) -> Snap {
@@ -691,7 +695,9 @@ snap_take :: proc(t: ^Term, o: Draw_Opts) -> Snap {
 		cursor        = t.cursor_color,
 		reverse       = t.reverse,
 		cx            = t.cx,
-		cy            = t.cy,
+		cy            = cursor_row(t),
+		top           = screen_top_abs(t),
+		cursor_here   = true,
 		cursor_hidden = t.cursor_hidden,
 		cursor_shape  = t.cursor_shape,
 		extra_fg      = t.cursors_fg,
@@ -701,7 +707,7 @@ snap_take :: proc(t: ^Term, o: Draw_Opts) -> Snap {
 		s.extra = make(map[u32]u8, len(t.cursors), context.temp_allocator)
 		for k, v in t.cursors do s.extra[k] = v
 	}
-	s.vis = clamp(o.view_vis, 0, f32(screen(t).count - t.rows))
+	s.vis = clamp(o.view_vis, 0, f32(view_max(t)))
 	s.off = int(math.floor(s.vis))
 	s.frac = s.vis - f32(s.off)
 	s.y0 = -1 if s.frac > 0 else 0
@@ -712,21 +718,14 @@ snap_take :: proc(t: ^Term, o: Draw_Opts) -> Snap {
 	s.clusters = make(map[rune]string, 0, context.temp_allocator)
 	s.links = make(map[u16]Link, 0, context.temp_allocator)
 	ms := make([dynamic][2]int, context.temp_allocator)
+	view := view_of(t, s.off)
 	for i in 0 ..< n {
 		y := s.y0 + i
 		line := view_line_at(t, s.off, y)
 		if line == nil do continue
 		s.lines[i] = slice_clone_temp(line)
-		s.abs[i] = view_abs_at(t, s.off, y)
-		for c in line do if c.ch >= CLUSTER_BASE && c.ch not_in s.clusters {
-			buf: [4]u8
-			s.clusters[c.ch] = strings.clone(cell_text(t, c.ch, &buf), context.temp_allocator)
-		}
-		last := u16(0)
-		for c in line do if id := cell_link(c); id != last {
-			last = id
-			if id != 0 && int(id) < len(t.links) do s.links[id] = t.links[id]
-		}
+		s.abs[i] = view_line_no(view, y)
+		snap_names(t, &s, line)
 		if len(o.search) > 0 {
 			hl := make([]u8, t.cols, context.temp_allocator)
 			clear(&ms)
@@ -739,6 +738,19 @@ snap_take :: proc(t: ^Term, o: Draw_Opts) -> Snap {
 		}
 	}
 	return s
+}
+
+// Clusters and links the cells of a line refer to.
+snap_names :: proc(t: ^Term, s: ^Snap, line: []Cell) {
+	for c in line do if c.ch >= CLUSTER_BASE && c.ch not_in s.clusters {
+		buf: [4]u8
+		s.clusters[c.ch] = strings.clone(cell_text(t, c.ch, &buf), context.temp_allocator)
+	}
+	last := u16(0)
+	for c in line do if id := cell_link(c); id != last {
+		last = id
+		if id != 0 && int(id) < len(t.links) do s.links[id] = t.links[id]
+	}
 }
 
 slice_clone_temp :: proc(l: []Cell) -> []Cell {
@@ -766,14 +778,26 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 	for tex in t.gfx.dead_tex {tex := tex; gl.DeleteTextures(1, &tex)}
 	clear(&t.gfx.dead_tex)
 	s := snap_take(t, o)
+	parts := regions_snap(t, &s)
 	t.dirty = false
 	sync.mutex_unlock(&t.mu)
 
 	scissor(r.x, r.y, r.w, r.h)
+	draw_snap(t, &s, r, o)
+	for &p in parts {
+		a := p.shifted[p.part - 1]
+		scissor(r.x + a.x * fonts.cell_w, r.y + a.y * fonts.cell_h, a.w * fonts.cell_w, a.h * fonts.cell_h)
+		draw_snap(t, &p, r, o)
+	}
+	if len(parts) > 0 do scissor(r.x, r.y, r.w, r.h)
+}
+
+@(private = "file")
+draw_snap :: proc(t: ^Term, s: ^Snap, r: Rect, o: Draw_Opts) {
 	cw, ch := fonts.cell_w, fonts.cell_h
 	bgdef := s.bg
 	vis, off, frac := s.vis, s.off, s.frac
-	show_cursor := !s.cursor_hidden && vis < 0.999
+	show_cursor := !s.cursor_hidden && vis < 0.999 && s.cursor_here
 	shape := s.cursor_shape if s.cursor_shape != 0 else cfg.cursor_style
 	block := shape <= 2
 	sel_on := o.sel.active && o.sel.term == t
@@ -785,7 +809,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 	cell_alpha := u8(cfg.opacity * 255) if cfg.opacity_cells else 255
 	for line, i in s.lines {
 		if line == nil do continue
-		tint := trigger_tint(&s, line) if len(cfg.triggers) > 0 else nil
+		tint := trigger_tint(s, line) if len(cfg.triggers) > 0 else nil
 		y := s.y0 + i
 		abs := s.abs[i]
 		hl := s.hl[i]
@@ -798,15 +822,15 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			if cell.wide == 2 do continue
 			if cell.ch == PLACEHOLDER || cell.ch >= CLUSTER_BASE {
 				buf: [4]u8
-				if p := placeholder_decode(snap_text(&s, cell.ch, &buf), cell.fg, ph_prev); p.ok {
+				if p := placeholder_decode(snap_text(s, cell.ch, &buf), cell.fg, ph_prev); p.ok {
 					append(&phs, Ph_Draw{p, f32(r.x + x * cw), py})
 					ph_prev = p
 					continue
 				}
 			}
 			ph_prev = {}
-			fg := snap_resolve(&s, cell.fg)
-			bg := snap_resolve(&s, cell.bg)
+			fg := snap_resolve(s, cell.fg)
+			bg := snap_resolve(s, cell.bg)
 			attr := attrs(cell)
 			if .Bold in attr && cell.fg & DEF == PAL && cell.fg & 0xff < 8 do fg = s.palette[(cell.fg & 0xff) + 8]
 			inv := .Inverse in attr
@@ -836,15 +860,15 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			}
 			extra := u8(0)
 			extra_color := s.cursor
-			if len(s.extra) > 0 && vis < 0.999 && y >= 0 do if v, has := s.extra[cursor_key(x, y)]; has {
+			if len(s.extra) > 0 && vis < 0.999 && abs >= s.top do if v, has := s.extra[cursor_key(x, int(abs - s.top))]; has {
 				extra = v if v != 29 else 1 if shape <= 2 else 3 if shape <= 4 else 2
 				switch s.extra_bg.space {
 				case 1: extra_color = fg
-				case 2, 5: extra_color = snap_resolve(&s, s.extra_bg.c)
+				case 2, 5: extra_color = snap_resolve(s, s.extra_bg.c)
 				}
 				if extra == 1 && o.focused && o.cursor_alpha > 0.5 {
 					fg = bg
-					if s.extra_bg.space != 1 && (s.extra_fg.space == 2 || s.extra_fg.space == 5) do fg = snap_resolve(&s, s.extra_fg.c)
+					if s.extra_bg.space != 1 && (s.extra_fg.space == 2 || s.extra_fg.space == 5) do fg = snap_resolve(s, s.extra_fg.c)
 				}
 			}
 			if .Dim in attr do fg = mix(fg, bg, 0.4)
@@ -863,7 +887,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 				link := s.links[id] if id != 0 else Link{}
 				if .Underline in attr || link.uri != "" {
 					ul := link.ul if .Underline in attr else .Single
-					uc := snap_resolve(&s, link.ul_color) if ul != .None && link.ul_color != DEF_FG && .Underline in attr else fg
+					uc := snap_resolve(s, link.ul_color) if ul != .None && link.ul_color != DEF_FG && .Underline in attr else fg
 					draw_underline(&ren.fg, px, py, f32(cw * wcells), ul, rgba(uc))
 				}
 			}
@@ -878,7 +902,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 		for x < n {
 			if !paint[x].draw {x += 1; continue}
 			buf: [4]u8
-			first, _ := utf8_first(snap_text(&s, line[x].ch, &buf))
+			first, _ := utf8_first(snap_text(s, line[x].ch, &buf))
 			face := face_for(first, paint[x].style)
 			if face < 0 do face = 0
 			start := x
@@ -886,11 +910,11 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			clear(&cmap)
 			needs_shape := line[x].ch >= CLUSTER_BASE
 			for x < n && paint[x].draw && len(cps) < 512 {
-				fr, _ := utf8_first(snap_text(&s, line[x].ch, &buf))
+				fr, _ := utf8_first(snap_text(s, line[x].ch, &buf))
 				f := face_for(fr, paint[x].style)
 				if f < 0 do f = 0
 				if f != face do break
-				for rr in snap_text(&s, line[x].ch, &buf) {
+				for rr in snap_text(s, line[x].ch, &buf) {
 					append(&cps, u32(rr))
 					append(&cmap, u16(x - start))
 					// Ligatures live among symbols; complex scripts need shaping. Plain alnum/CJK runs skip HarfBuzz.
@@ -926,7 +950,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			}
 		}
 	}
-	draw_season(&s, r)
+	if s.part == 0 do draw_season(s, r)
 	// Cursor (animated position, blink alpha, smear trail).
 	if show_cursor && o.preedit == "" && o.cursor_alpha > 0.01 {
 		px := f32(r.x) + o.cursor[0]
@@ -948,7 +972,7 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 		}
 		draw_cursor(px, py, cwf, chf, 1 if block else 3 if shape <= 4 else 2, !o.focused, cc)
 	}
-	if o.preedit != "" && o.focused {
+	if o.preedit != "" && o.focused && s.cursor_here {
 		px := f32(r.x + s.cx * cw)
 		py := f32(r.y + s.cy * ch)
 		draw_text(&ren.ov, px, py, o.preedit, s.fg, mix(s.bg, s.fg, 0.15), true)
@@ -962,9 +986,9 @@ draw_term :: proc(t: ^Term, r: Rect, o: Draw_Opts) {
 			p := from[d.p.img] or_else {d.x, d.y}
 			from[d.p.img] = {min(p.x, d.x), min(p.y, d.y)}
 		}
-		draw_images(t, r, off, frac, true, idx, from)
+		draw_images(t, s, r, true, idx, from)
 		flush(&ren.fg, fonts.atlas)
-		draw_images(t, r, off, frac, false, idx, from)
+		draw_images(t, s, r, false, idx, from)
 		draw_placeholders(t, phs[:])
 		sync.mutex_unlock(&t.mu)
 	} else do flush(&ren.fg, fonts.atlas)

@@ -341,7 +341,7 @@ hints_open :: proc(op: Hint_Op) {
 	lines := make([dynamic]Scan_Line, context.temp_allocator)
 	sync.mutex_lock(&t.mu)
 	top, bot := view_abs(t, 0), view_abs(t, t.rows - 1)
-	for abs := logical_start(t, top); abs <= bot; {
+	for abs := logical_start(t, top); abs <= bot; abs = fold_end(t, abs) {
 		s, next := scan_line(t, abs)
 		if next == abs do break
 		for &u in s.uri do if u != "" do u = strings.clone(u, context.temp_allocator)
@@ -449,7 +449,7 @@ hints_key :: proc(r: rune, shift: bool, key: sdl.Keycode) {
 	if !some || hm.n >= len(hm.typed) do hints_close()
 }
 
-draw_hints :: proc(t: ^Term, x0, y0: f32, top: i64, frac: f32) {
+draw_hints :: proc(t: ^Term, x0, y0: f32, view: View, frac: f32) {
 	hm := &app.hints
 	if !hm.on || hm.term != t do return
 	cw, ch := f32(fonts.cell_w), f32(fonts.cell_h)
@@ -458,16 +458,18 @@ draw_hints :: proc(t: ^Term, x0, y0: f32, top: i64, frac: f32) {
 	for h in hm.list {
 		if h.label == "" || !strings.has_prefix(h.label, typed) do continue
 		for l in h.a[0] ..= h.b[0] {
-			y := y0 + (f32(l - top) + frac) * ch
-			if l < top || y > f32(ren.height) do continue
+			line, shown := view_y(view, l)
+			y := y0 + (f32(line) + frac) * ch
+			if !shown || line < 0 || y > f32(ren.height) do continue
 			c0 := h.a[1] if l == h.a[0] else 0
 			c1 := h.b[1] if l == h.b[0] else i64(t.cols - 1)
 			quad(&ren.ov, x0 + f32(c0) * cw, y, x0 + f32(c1 + 1) * cw, y + ch, fade(accent, 0.16))
 			quad(&ren.ov, x0 + f32(c0) * cw, y + ch - 2, x0 + f32(c1 + 1) * cw, y + ch, fade(accent, 0.8))
 		}
 		// The label stands before the text when there is room, so the text stays readable.
-		y := y0 + (f32(h.a[0] - top) + frac) * ch
-		if h.a[0] < top do continue
+		line, shown := view_y(view, h.a[0])
+		y := y0 + (f32(line) + frac) * ch
+		if !shown || line < 0 do continue
 		w := f32(len(h.label)) * cw + 4
 		x := x0 + f32(h.a[1]) * cw
 		x = max(x - w, x0 - f32(cfg.padding) + 1)

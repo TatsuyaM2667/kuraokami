@@ -290,11 +290,11 @@ logo_anim_tick :: proc() -> i32 {
 			t := n.term
 			sync.mutex_lock(&t.mu)
 			defer sync.mutex_unlock(&t.mu)
-			top := view_abs(t, 0)
+			view := view_of(t, t.view_off)
 			for _, img in t.gfx.images {
 				if img.src != logo_anim.png || img.w != logo_anim.w || img.h != logo_anim.h do continue
 				for p in t.gfx.placements {
-					if p.img == img.id && p.abs_row + i64(p.rows) > top && p.abs_row < top + i64(t.rows) {f.t, f.img = t, img; return}
+					if p.img == img.id && view_has(t, view, p.abs_row, p.rows) {f.t, f.img = t, img; return}
 				}
 			}
 		}, &f)

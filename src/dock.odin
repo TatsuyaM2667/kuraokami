@@ -12,32 +12,49 @@ import sdl "vendor:sdl3"
 // The tab shown in the window, wherever the keyboard focus is.
 front_tab :: proc() -> ^Tab {return app.tabs[app.cur]}
 
-// The tab with the keyboard focus: the front one or the dock.
-current_tab :: proc() -> ^Tab {return app.dock if app.dock_focus else front_tab()}
-
-// The tabs, and after them the dock: its index is len(app.tabs).
-all_tabs :: proc() -> []^Tab {
-	if app.dock == nil do return app.tabs[:]
-	out := make([]^Tab, len(app.tabs) + 1, context.temp_allocator)
-	copy(out, app.tabs[:])
-	out[len(app.tabs)] = app.dock
-	return out
+// The tab with the keyboard focus: the front one, what floats over it, or the dock.
+current_tab :: proc() -> ^Tab {
+	if app.dock_focus do return app.dock
+	tab := front_tab()
+	return tab.over if tab.over_on && tab.over_focus else tab
 }
 
-on_screen :: proc(i: int) -> bool {return i == app.cur || (i == len(app.tabs) && app.dock_on)}
+// Everything that holds panes: the tabs, after them the dock and the floating panes.
+all_tabs :: proc() -> []^Tab {
+	out := make([dynamic]^Tab, 0, len(app.tabs) + 2, context.temp_allocator)
+	append(&out, ..app.tabs[:])
+	if app.dock != nil do append(&out, app.dock)
+	for tab in app.tabs do if tab.over != nil do append(&out, tab.over)
+	return out[:]
+}
 
-tab_label :: proc(i: int) -> string {return "ドック" if i == len(app.tabs) else fmt.tprintf("タブ %d", i + 1)}
+// i counts in all_tabs.
+on_screen :: proc(i: int) -> bool {
+	if i < len(app.tabs) do return i == app.cur
+	tab := all_tabs()[i]
+	return app.dock_on if tab == app.dock else tab == front_float()
+}
 
-// Every pane that is in the window now.
+tab_label :: proc(i: int) -> string {
+	if i < len(app.tabs) do return fmt.tprintf("タブ %d", i + 1)
+	tab := all_tabs()[i]
+	for t, k in app.tabs do if t.over == tab do return fmt.tprintf("タブ %d の上", k + 1)
+	return "ドック"
+}
+
+// Every pane that is in the window now, the topmost last.
 for_visible :: proc(f: proc(n: ^Node, data: rawptr), data: rawptr) {
 	for_leaves(view_root(front_tab()), f, data)
 	if app.dock_on do for_leaves(view_root(app.dock), f, data)
+	if o := front_float(); o != nil do for_leaves(view_root(o), f, data)
 }
 
 focus_node :: proc(n: ^Node) {
 	for tab in all_tabs() do if contains_leaf(tab.root, n) {
 		tab.focus = n
 		app.dock_focus = tab == app.dock
+		if tab.under != nil do tab.under.over_on, tab.under.over_focus = true, true
+		else do tab.over_focus = false
 	}
 	app.redraw = true
 	update_ime_rect()

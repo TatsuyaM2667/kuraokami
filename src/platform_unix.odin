@@ -286,13 +286,13 @@ quick_send_toggle :: proc() -> bool {
 	if fd < 0 do return false
 	defer posix.close(fd)
 	if posix.connect(fd, (^posix.sockaddr)(&addr), size_of(addr)) != .OK do return false
-	msg := "toggle\n"
+	msg := fmt.tprintf("toggle %s\n", os.get_env("XDG_ACTIVATION_TOKEN", context.temp_allocator))
 	write(i32(fd), raw_data(msg), uint(len(msg)))
 	return true
 }
 
 // Become the quick terminal: accept toggle requests in a background thread.
-quick_listen :: proc(on_toggle: proc()) -> bool {
+quick_listen :: proc(on_toggle: proc(token: string)) -> bool {
 	addr, ok := quick_addr()
 	if !ok do return false
 	_ = posix.unlink(strings.clone_to_cstring(quick_socket_path(), context.temp_allocator)) // stale socket from a crash
@@ -304,15 +304,15 @@ quick_listen :: proc(on_toggle: proc()) -> bool {
 		posix.close(fd)
 		return false
 	}
-	thread.create_and_start_with_poly_data2(fd, on_toggle, proc(fd: posix.FD, on_toggle: proc()) {
+	thread.create_and_start_with_poly_data2(fd, on_toggle, proc(fd: posix.FD, on_toggle: proc(token: string)) {
 			for {
 				c := posix.accept(fd, nil, nil)
 				if c >= 0 do cloexec(i32(c))
 				if c < 0 do continue
-				buf: [16]u8
+				buf: [1100]u8
 				n := read(i32(c), &buf[0], len(buf))
 				posix.close(c)
-				if n > 0 do on_toggle()
+				if n > 0 do on_toggle(strings.trim_space(strings.trim_prefix(string(buf[:n]), "toggle")))
 			}
 		}, self_cleanup = true)
 	return true
@@ -486,10 +486,11 @@ attach_running :: proc() -> bool {
 	d := posix.opendir(strings.clone_to_cstring(dir, context.temp_allocator))
 	if d == nil do return false
 	defer posix.closedir(d)
+	token := os.get_env("XDG_ACTIVATION_TOKEN", context.temp_allocator)
 	for e := posix.readdir(d); e != nil; e = posix.readdir(d) {
 		name := string(cstring(&e.d_name[0]))
 		if !strings.has_prefix(name, "kuraokami-") || !strings.has_suffix(name, ".sock") || strings.contains(name, "quick") do continue
-		if r, ok := ctl_request(fmt.tprintf("%s/%s", dir, name), {"attach"}); ok && r == "ok\n" do return true
+		if r, ok := ctl_request(fmt.tprintf("%s/%s", dir, name), {"attach", token}); ok && r == "ok\n" do return true
 	}
 	return false
 }

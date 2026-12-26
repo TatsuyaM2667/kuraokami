@@ -415,6 +415,7 @@ KURAOKAMI_PANE_ID=3
 | `kuraokami ctl submit <id> <文字列>` | **貼り付けとして**送り、Enter を押す。複数行でも 1 つのメッセージになる |
 | `kuraokami ctl new-tab [コマンド...]` | 新しいタブを開き（コマンドを指定すればそれを実行）、id を返す |
 | `kuraokami ctl dock [コマンド...]` | ドックを開いて（隠れていれば出して）、id を返す |
+| `kuraokami ctl float [コマンド...]` | 今のタブに浮かぶペインを開いて（隠れていれば出して）、id を返す |
 | `kuraokami ctl focus <id>` | そのペインに切り替える |
 | `kuraokami ctl split <id> right\|down [コマンド...]` | そのペインを分割し（コマンドを指定すればそれを実行）、新しい id を返す |
 | `kuraokami ctl tile` | 全エージェントを 1 つのタブに並べる |

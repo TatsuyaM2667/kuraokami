@@ -520,13 +520,13 @@ quick_send_toggle :: proc() -> bool {
 }
 
 @(private = "file")
-quick_toggle_proc: proc()
+quick_toggle_proc: proc(token: string)
 
-quick_listen :: proc(on_toggle: proc()) -> bool {
+quick_listen :: proc(on_toggle: proc(token: string)) -> bool {
 	quick_toggle_proc = on_toggle
 	return pipe_serve(quick_pipe(), proc(h: win.HANDLE, payload: []u8) {
 		win.CloseHandle(h)
-		quick_toggle_proc()
+		quick_toggle_proc("")
 	})
 }
 quick_cleanup :: proc() {}

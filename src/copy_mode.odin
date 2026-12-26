@@ -13,6 +13,7 @@ Copy_Mode :: struct {
 	term:   ^Term,
 	at:     [2]i64, // {absolute line, column}
 	anchor: [2]i64,
+	last:   i64, // line before this key
 	sel:    u8, // 0, or 'v' characters, 'V' lines, 'b' block
 }
 
@@ -157,6 +158,11 @@ copy_key :: proc(r: rune, key: sdl.Keycode, ctrl: bool) {
 		for i := len(t.marks) - 1; i >= 0; i -= 1 do if t.marks[i].prompt < c.at[0] {c.at = {t.marks[i].prompt, 0}; break}
 	case ']', '}':
 		for m in t.marks do if m.prompt > c.at[0] {c.at = {m.prompt, 0}; break}
+	case 'z':
+		#reverse for m in t.marks do if m.prompt <= c.at[0] {
+			if !t.use_alt && fold_toggle_at(t, m.prompt) do c.at = {m.prompt, 0}
+			break
+		}
 	case 'v', ' ': toggle(c, 'v')
 	case 'V': toggle(c, 'V')
 	case 'o': if c.sel != 0 do c.at, c.anchor = c.anchor, c.at
@@ -165,7 +171,10 @@ copy_key :: proc(r: rune, key: sdl.Keycode, ctrl: bool) {
 	case 'n', 'N', '/', '?':
 		if r == 'n' || r == 'N' {
 			if len(app.search_text) > 0 {
-				if p, ok := search(t, app.search_text[:], c.at, -1 if r == 'n' else 1); ok do c.at, app.search_cur = p, p
+				if p, ok := search(t, app.search_text[:], c.at, -1 if r == 'n' else 1); ok {
+					c.at, app.search_cur = p, p
+					if !t.use_alt do fold_reveal(t, p[0])
+				}
 			}
 			return
 		}
@@ -185,8 +194,11 @@ copy_sync :: proc() {
 	c.at[1] = clamp(c.at[1], 0, i64(t.cols - 1))
 	if l, ok := abs_line(t, c.at[0]); ok && int(c.at[1]) < len(l) && l[c.at[1]].wide == 2 && c.at[1] > 0 do c.at[1] -= 1
 	margin := i64(1 if t.rows > 6 else 0) // the pinned command line covers the first row
-	if top := view_abs(t, 0) + margin; c.at[0] < top do scroll_view(t, int(top - c.at[0]))
-	if bot := view_abs(t, t.rows - 1); c.at[0] > bot do scroll_view(t, -int(c.at[0] - bot))
+	if !t.use_alt do for f in t.folds do if c.at[0] >= f[0] && c.at[0] < f[1] do c.at[0] = f[0] - 1 if c.at[0] < c.last else f[1] // over a fold
+	c.last = c.at[0]
+	y, _ := view_y(view_of(t, t.view_off), c.at[0])
+	if y < margin do scroll_view(t, int(margin - y))
+	if y > i64(t.rows - 1) do scroll_view(t, int(i64(t.rows - 1) - y))
 	if c.sel == 0 {app.sel = {}; return}
 	a, b := c.anchor, c.at
 	if c.sel == 'V' {
@@ -198,11 +210,12 @@ copy_sync :: proc() {
 	app.sel = {active = true, a = a, b = b, term = t, block = c.sel == 'b'}
 }
 
-draw_copy_cursor :: proc(t: ^Term, x0, y0: f32, top: i64, frac: f32) {
+draw_copy_cursor :: proc(t: ^Term, x0, y0: f32, view: View, frac: f32) {
 	c := &app.copy
 	if !c.on || c.term != t do return
 	cw, ch := f32(fonts.cell_w), f32(fonts.cell_h)
-	x, y := x0 + f32(c.at[1]) * cw, y0 + (f32(c.at[0] - top) + frac) * ch
+	line, _ := view_y(view, c.at[0])
+	x, y := x0 + f32(c.at[1]) * cw, y0 + (f32(line) + frac) * ch
 	col := cfg.palette[3]
 	quad(&ren.ov, x, y, x + cw, y + ch, fade(col, 0.45))
 	quad(&ren.ov, x, y, x + cw, y + 2, rgba(col))
@@ -214,7 +227,7 @@ draw_copy_cursor :: proc(t: ^Term, x0, y0: f32, top: i64, frac: f32) {
 // One line of help at the bottom while a keyboard mode is on.
 mode_label :: proc() -> string {
 	if app.copy.on && !app.search_on {
-		what := "移動 hjkl w b g G  選択 v V Ctrl+v  検索 / n N  コマンド [ ]  終了 q"
+		what := "移動 hjkl w b g G  選択 v V Ctrl+v  検索 / n N  コマンド [ ]  折りたたみ z  終了 q"
 		if app.copy.sel != 0 do what = "コピー y  反対の端へ o  解除 Esc"
 		return fmt.tprintf(" コピーモード  %s ", what)
 	}

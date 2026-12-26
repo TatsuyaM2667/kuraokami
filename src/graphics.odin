@@ -33,6 +33,7 @@ Placement :: struct {
 	z:          i32,
 	parent:     u32, // relative placement: abs_row and col count from this image's placement (0: absolute)
 	parent_pid: u32,
+	region:     int, // moves with this scroll region (0: none)
 }
 
 Kitty_Ctrl :: struct {

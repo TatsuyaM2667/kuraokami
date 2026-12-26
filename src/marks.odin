@@ -18,6 +18,7 @@ Mark :: struct {
 	status:   int,
 	secs:     f64,
 	cmd:      string, // command line as reported by kuraokami's shell integration, or ""
+	folded:   bool, // the output is hidden (fold.odin)
 }
 
 MAX_MARKS :: 4096
@@ -39,14 +40,17 @@ mark_prompt :: proc(t: ^Term) {
 	abs := t.total_pushed + i64(t.cy)
 	if m := last_mark(t); m != nil && m.prompt == abs && m.out < 0 do return
 	marks_drop(t, abs)
+	if m := last_mark(t); m != nil do m.out, m.end = min(m.out, abs), min(m.end, abs) // its last lines were written over
 	if len(t.marks) >= MAX_MARKS {
 		for m in t.marks[:1024] do delete(m.cmd)
 		remove_range(&t.marks, 0, 1024)
+		folds_update(t)
 	}
 	append(&t.marks, Mark{prompt = abs, out = -1, end = -1})
 }
 
 marks_drop :: proc(t: ^Term, from: i64) {
+	folds_open_from(t, from)
 	for m := last_mark(t); m != nil && m.prompt >= from; m = last_mark(t) {
 		delete(m.cmd)
 		pop(&t.marks)
@@ -132,7 +136,7 @@ select_output :: proc(t: ^Term, before := max(i64)) {
 	m, a, b, ok := output_before(t, before)
 	if ok {
 		app.sel = {active = true, a = {a, 0}, b = {b, i64(t.cols - 1)}, term = t}
-		if top := view_abs(t, 0); a < top || a > top + i64(t.rows) - 1 do scroll_view(t, int(top - max(m.prompt, first_abs(t))))
+		if y, _ := view_y(view_of(t, t.view_off), a); y < 0 || y >= i64(t.rows) do scroll_to(t, max(m.prompt, first_abs(t)), 0)
 	}
 	sync.mutex_unlock(&t.mu)
 	app.redraw = true
@@ -211,14 +215,18 @@ Sticky :: struct {
 draw_pane_extras :: proc(n: ^Node, focus: bool) {
 	t := n.term
 	sync.mutex_lock(&t.mu)
-	alt, rows, cols, count := t.use_alt, t.rows, t.cols, t.primary.count
+	alt, rows, cols := t.use_alt, t.rows, t.cols
 	off := int(math.floor(n.scroll_vis))
-	top := view_abs_at(t, off, 0)
+	view := view_keep(view_of(t, off))
+	count, top := view.total, view_line_no(view, 0)
 	frac := n.scroll_vis - f32(off)
 	first := first_abs(t)
 	running := t.cmd_running
-	recording, everywhere := t.rec != nil, (app.dock if app.dock_on && contains_leaf(app.dock.root, n) else front_tab()).broadcast
+	recording, everywhere := t.rec != nil, false
+	for tab in all_tabs() do if contains_leaf(tab.root, n) do everywhere = tab.broadcast
 	marks := make([dynamic]Mark, context.temp_allocator)
+	Fold_Label :: struct {row, col: int, text: string}
+	labels := make([dynamic]Fold_Label, context.temp_allocator)
 	pinned: Mark
 	pin := false
 	if !alt do for m in t.marks {
@@ -226,6 +234,10 @@ draw_pane_extras :: proc(n: ^Node, focus: bool) {
 		c := m
 		c.cmd = "" // may be freed once the lock is gone
 		append(&marks, c)
+		if m.folded do if y, _ := view_y(view, m.out - 1); y >= -1 && y < i64(rows) {
+			col, text := fold_label(t, m)
+			append(&labels, Fold_Label{int(y), col, text})
+		}
 		if a, b, ok := mark_output(t, m); ok && m.prompt < top && a <= top && b >= top {
 			pinned, pin = m, true
 			pinned.cmd = strings.clone(m.cmd, context.temp_allocator)
@@ -239,10 +251,16 @@ draw_pane_extras :: proc(n: ^Node, focus: bool) {
 	x0, y0 := f32(n.rect.x) + pad, f32(n.rect.y) + pad
 	if cfg.command_marks && pad >= 6 do for m in marks {
 		if m.out < 0 do continue // still typing: nothing to tell
-		y := y0 + (f32(m.prompt - top) + frac) * ch
+		line, _ := view_y(view, m.prompt)
+		y := y0 + (f32(line) + frac) * ch
 		if y < y0 - 1 || y > y0 + f32(rows) * ch do continue
 		mx := x0 - min(pad * 0.5, 10)
 		rounded_rect(&ren.ov, mx - 1.5, y + ch * 0.18, mx + 1.5, y + ch * 0.82, 1.5, fade(mark_color(m, running), 0.9))
+	}
+	for l in labels {
+		x, y := x0 + f32(l.col) * cw, y0 + (f32(l.row) + frac) * ch
+		rounded_rect(&ren.ov, x, y + 1, x + f32(text_cells(l.text)) * cw, y + ch - 1, 4, rgba(mix(cfg.bg, cfg.fg, 0.2)))
+		draw_label(&ren.ov, x, y, l.text, rgba(mix(cfg.fg, cfg.bg, 0.15)))
 	}
 	if app.sticky.node == n do app.sticky = {}
 	if pin && cfg.sticky_command && n.scroll_vis >= 1 {
@@ -264,20 +282,23 @@ draw_pane_extras :: proc(n: ^Node, focus: bool) {
 	if a := scrollbar_alpha(n); a > 0 && !alt && count > rows {
 		b := scrollbar_of(n, count, rows)
 		rounded_rect(&ren.ov, b.x0, b.y, b.x1, b.y + b.h, 3, fade(cfg.fg, 0.08 * a))
-		at :: proc(b: Scrollbar, line: i64) -> f32 {return b.y + b.h * f32(line) / f32(b.count)}
+		at :: proc(b: Scrollbar, v: View, line: i64) -> f32 {
+			y, _ := view_y(v, line)
+			return b.y + b.h * f32(y + i64(v.start)) / f32(b.count)
+		}
 		if cfg.command_marks do for m in marks do if m.end >= 0 {
-			y := at(b, m.prompt - first)
+			y := at(b, view, m.prompt)
 			quad(&ren.ov, b.x0, y, b.x1, y + 2, fade(mark_color(m, running), (0.95 if m.status != 0 else 0.45) * a))
 		}
 		if app.search_on && focus do for l in app.search_lines {
-			y := at(b, l - first)
+			y := at(b, view, l)
 			quad(&ren.ov, b.x0 - 3, y, b.x1, y + 2, fade(cfg.palette[3], 0.9 * a))
 		}
 		rounded_rect(&ren.ov, b.x0, b.ty, b.x1, b.ty + b.th, 3, fade(cfg.fg, (0.55 if app.sb_drag == n else 0.35) * a))
 	}
 	if focus {
-		draw_hints(t, x0, y0, top, frac)
-		draw_copy_cursor(t, x0, y0, top, frac)
+		draw_hints(t, x0, y0, view, frac)
+		draw_copy_cursor(t, x0, y0, view, frac)
 	}
 	if everywhere || recording {
 		r := n.rect
@@ -324,7 +345,7 @@ row_string :: proc(t: ^Term, abs: i64) -> string {
 scrollbar_drag_to :: proc(n: ^Node, py: int) {
 	t := n.term
 	sync.mutex_lock(&t.mu)
-	b := scrollbar_of(n, t.primary.count, t.rows)
+	b := scrollbar_of(n, view_of(t, 0).total, t.rows)
 	p := clamp((f32(py) - b.y - app.sb_grab) / max(b.h - b.th, 1), 0, 1)
 	scroll_view(t, int(math.round((1 - p) * f32(b.count - b.rows))) - t.view_off)
 	sync.mutex_unlock(&t.mu)
@@ -336,7 +357,8 @@ extras_click :: proc(n: ^Node, px, py: int) -> bool {
 	t := n.term
 	x, y := f32(px), f32(py)
 	sync.mutex_lock(&t.mu)
-	alt, count, rows, top := t.use_alt, t.primary.count, t.rows, view_abs(t, 0)
+	view := view_keep(view_of(t, t.view_off))
+	alt, count, rows := t.use_alt, view.total, t.rows
 	sync.mutex_unlock(&t.mu)
 	if alt do return false
 	text_y := f32(n.rect.y + cfg.padding)
@@ -350,18 +372,34 @@ extras_click :: proc(n: ^Node, px, py: int) -> bool {
 		}
 	}
 	if app.sticky.node == n && y >= text_y - 4 && y < text_y + f32(fonts.cell_h) + 4 {
-		scroll_lines(t, int(top - app.sticky.prompt))
+		sync.mutex_lock(&t.mu)
+		scroll_to(t, app.sticky.prompt, 0)
+		sync.mutex_unlock(&t.mu)
+		app.redraw = true
 		return true
 	}
-	if cfg.command_marks && px < n.rect.x + cfg.padding && y >= text_y {
-		abs := top + i64((y - text_y) / f32(fonts.cell_h))
-		hit := false
-		sync.mutex_lock(&t.mu)
-		for m in t.marks do if m.prompt == abs && m.out >= 0 do hit = true
-		sync.mutex_unlock(&t.mu)
-		if hit {select_output(t, abs + 1); return true}
+	if y < text_y do return false
+	abs := view_line_no(view, int((y - text_y) / f32(fonts.cell_h)))
+	margin := px < n.rect.x + cfg.padding
+	open := margin && sdl.GetModState() & (sdl.KMOD_CTRL | sdl.KMOD_GUI) != {} // on a mark: fold; else select
+	hit := false
+	sync.mutex_lock(&t.mu)
+	for m in t.marks {
+		if margin && cfg.command_marks && m.prompt == abs && m.out >= 0 do hit = true
+		if m.folded && !margin && m.out - 1 == abs {
+			col, text := fold_label(t, m)
+			at := int(x) - n.rect.x - cfg.padding - col * fonts.cell_w
+			if at >= 0 && at < text_cells(text) * fonts.cell_w do hit, open, abs = true, true, m.prompt
+		}
+		if hit {
+			if open || m.folded do hit, open = fold_toggle_at(t, m.prompt), true
+			break
+		}
 	}
-	return false
+	sync.mutex_unlock(&t.mu)
+	if hit && !open do select_output(t, abs + 1)
+	app.redraw = true
+	return hit
 }
 
 // ---------- progress (OSC 9;4) ----------

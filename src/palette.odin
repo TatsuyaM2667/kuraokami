@@ -82,6 +82,16 @@ ACTION_LABELS := [Action]string {
 	.Copy_Mode         = "コピーモード（キーボードで選択）",
 	.Select_Output     = "コマンドの出力を選択（もう一度で 1 つ前）",
 	.Copy_Output       = "直前のコマンドの出力をコピー",
+	.Fold_Output       = "コマンドの出力を折りたたむ / 広げる",
+	.Fold_All          = "すべての出力を折りたたむ / 広げる",
+	.Toggle_Float      = "浮かぶペインを開く / 隠す",
+	.Group_Tab         = "このタブをグループに入れる（名前を付ける）",
+	.Rename_Group      = "タブグループの名前を変える",
+	.Group_Color       = "タブグループの色を変える",
+	.Fold_Group        = "タブグループを折りたたむ / 広げる",
+	.Ungroup           = "タブグループを解散する",
+	.Move_Group_Left   = "タブグループを左へ移動",
+	.Move_Group_Right  = "タブグループを右へ移動",
 	.Next_Unread       = "未読の通知・入力待ちのペインへ",
 	.Notifications     = "通知の一覧",
 	.Agent_Worktree    = "新しい git worktree で AI エージェントを始める",
@@ -145,8 +155,11 @@ palette_match :: proc(it: Palette_Item, q: []rune) -> bool {
 	return k == len(q)
 }
 
+// It asks for a name, there is no list.
+palette_asks :: proc() -> bool {return app.renaming != nil || app.naming_worktree || app.grouping != .None}
+
 palette_filtered :: proc() -> []Palette_Item {
-	if app.renaming != nil || app.naming_worktree || app.palette_mode == .Value || app.palette_mode == .Record do return nil
+	if palette_asks() || app.palette_mode == .Value || app.palette_mode == .Record do return nil
 	out := make([dynamic]Palette_Item, context.temp_allocator)
 	for it in palette_items() do if palette_match(it, app.palette_text[:]) do append(&out, it)
 	return out[:]
@@ -162,7 +175,7 @@ bind_label :: proc(a: Action, arg: int) -> string {
 
 palette_open :: proc() {
 	sessions_scan()
-	app.renaming, app.naming_worktree, app.palette_mode = nil, false, .Commands
+	app.renaming, app.naming_worktree, app.grouping, app.palette_mode = nil, false, .None, .Commands
 	app.palette_on = true
 	clear(&app.palette_text)
 	app.palette_sel = 0
@@ -224,6 +237,11 @@ palette_key :: proc(e: sdl.KeyboardEvent) {
 	if app.palette_mode == .Value && e.key == sdl.K_ESCAPE {palette_leave_mode(); return}
 	items := palette_filtered()
 	if app.renaming != nil && (e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {rename_done(); app.redraw = true; return}
+	if app.grouping != .None && (e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {
+		group_asked(utf8.runes_to_string(app.palette_text[:], context.temp_allocator))
+		app.redraw = true
+		return
+	}
 	if app.naming_worktree && (e.key == sdl.K_RETURN || e.key == sdl.K_KP_ENTER) {
 		app.palette_on, app.naming_worktree = false, false
 		if _, err := worktree_open(utf8.runes_to_string(app.palette_text[:], context.temp_allocator)); err != "" do show_toast(err)
@@ -254,7 +272,7 @@ palette_key :: proc(e: sdl.KeyboardEvent) {
 
 palette_text_input :: proc(text: string) {
 	if app.palette_mode == .Record do return
-	as_typed := app.renaming != nil || app.naming_worktree || app.palette_mode == .Value
+	as_typed := palette_asks() || app.palette_mode == .Value
 	for r in text do if r >= ' ' do append(&app.palette_text, r if as_typed else unicode.to_lower(r))
 	app.palette_sel = 0
 	app.redraw = true
@@ -304,7 +322,16 @@ palette_draw :: proc(w, h: int) {
 		if keys != "" do draw_text(&ren.ov, x + bw - f32((text_cells(keys) + 1) * cw), y, keys, mix(fg, bg, 0.4), bg)
 		y += f32(ch)
 	}
-	if len(items) == 0 && !entry do draw_text(&ren.ov, x, y, " Enter で決定（空なら自動の名前に戻る）" if app.renaming != nil else " Enter で worktree とブランチを作り、エージェントを始める" if app.naming_worktree else " 該当なし", mix(cfg.fg, box_bg, 0.4), box_bg)
+	if len(items) == 0 && !entry {
+		hint := " 該当なし"
+		switch {
+		case app.renaming != nil: hint = " Enter で決定（空なら自動の名前に戻る）"
+		case app.naming_worktree: hint = " Enter で worktree とブランチを作り、エージェントを始める"
+		case app.grouping == .Join: hint = " Enter で決定（同じ名前のグループがあればそこへ、空ならグループから出す）"
+		case app.grouping == .Rename: hint = " Enter で決定"
+		}
+		draw_text(&ren.ov, x, y, truncate_cells(hint, cols), mix(cfg.fg, box_bg, 0.4), box_bg)
+	}
 	if footer[1] == "" do return
 	y = f32(app.palette_box.y + app.palette_box.h + 8)
 	quad(&ren.ov, x, y - 4, x + bw, y - 3, rgba(mix(cfg.fg, box_bg, 0.8)))
@@ -327,6 +354,7 @@ palette_draw :: proc(w, h: int) {
 palette_prompt :: proc() -> string {
 	if app.renaming != nil do return "タブの名前:"
 	if app.naming_worktree do return "新しいブランチの名前:"
+	if app.grouping != .None do return "グループの名前:"
 	switch app.palette_mode {
 	case .Commands:
 	case .Settings: return "設定:"
