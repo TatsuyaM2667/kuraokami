@@ -6,24 +6,32 @@ import "core:strings"
 import sdl "vendor:sdl3"
 
 // A turning 3D brain with signals running through its neurons, at the bottom of the agent panel while
-// the agent works. The shape is computed once; each frame turns it on the CPU and draws it back to
-// front as plain triangles, so it needs no shader, depth buffer or model file.
+// the agent works: a cloud of particles, or characters like the old spinning ASCII donut. The shape is
+// computed once; each frame turns its points on the CPU, so it needs no shader, depth buffer or model file.
 
-BRAIN_SLICES :: 112
-BRAIN_STACKS :: 60
+Brain_Look :: enum u8 {
+	Off,
+	Particles,
+	Ascii,
+}
+
+BRAIN_DOTS :: 8000
 BRAIN_NEURONS :: 96
 BRAIN_LINKS :: 3 // to the nearest neighbours
 BRAIN_SIGNALS :: 24
 BRAIN_HOPS :: 8 // neurons a signal passes
 BRAIN_HOP_TIME :: 0.2
 BRAIN_REST :: 0.8 // its trail fades
+BRAIN_STEPS :: 6 // points of a trail per hop
 BRAIN_FRAME_MS :: 33
 BRAIN_TURN :: 0.6 // radians per second
-BRAIN_TILT :: 0.3
+BRAIN_TILT :: 0.2
+BRAIN_RAMP :: ".,:;=+*#%@" // faint to dense
+BRAIN_ASCII_SCALE :: 0.5 // of the terminal's characters
 
 Vec3 :: [3]f32
 
-Brain_Vert :: struct {
+Brain_Dot :: struct {
 	p, n, base: Vec3, // base: normal without the folds
 	fold:       f32, // 0 in a furrow, 1 on a ridge
 }
@@ -33,8 +41,8 @@ Brain :: struct {
 	shown: f32, // 0 hidden .. 1
 	clock: f64, // runs only while drawn, never jumps
 	last:  f64,
-	verts: [(BRAIN_STACKS + 1) * BRAIN_SLICES]Brain_Vert,
-	cells: [BRAIN_NEURONS]Brain_Vert,
+	dots:  [BRAIN_DOTS]Brain_Dot,
+	cells: [BRAIN_NEURONS]Vec3,
 	links: [BRAIN_NEURONS][BRAIN_LINKS]int,
 }
 
@@ -140,55 +148,52 @@ brain_radius :: proc(d: Vec3) -> (base, r, fold: f32) {
 	case 4: fold, depth = smooth(0, 0.7, abs(math.sin(p.y * 24 + 2 * noise(p * 3, 9)))), 0.03
 	case 5: fold = 1
 	case:
-		q := Vec3{abs(p.x), p.y, p.z} * 6.2
+		q := Vec3{abs(p.x), p.y, p.z} * 4.4
 		if p.x < 0 do q += 17 // the two sides differ
 		q += Vec3{noise(q * 0.7, 1), noise(q * 0.7, 2), noise(q * 0.7, 3)} * 1.6
-		fold = smooth(0, 0.11, abs(noise(q, 4)))
+		fold = smooth(0.02, 0.13, abs(noise(q, 4)))
 	}
-	fold *= smooth(0, 0.07, base - second)
+	fold *= smooth(0.01, 0.1, base - second)
 	return base, base * (1 - depth * (1 - fold)), fold
+}
+
+// Point i of n spread evenly over a sphere (golden angle).
+@(private = "file")
+spread :: proc(i, n: int, nudge: f32) -> Vec3 {
+	y := 1 - 2 * (f32(i) + 0.5) / f32(n)
+	s := math.sqrt(1 - y * y)
+	a := f32(math.mod(f64(i) * 2.39996323, math.TAU)) + (hash01(i, 7) - 0.5) * nudge / max(s, 0.1)
+	return linalg.normalize(Vec3{s * math.sin(a), y + (hash01(i, 8) - 0.5) * nudge, s * math.cos(a)})
 }
 
 brain_init :: proc() {
 	if brain.ready do return
 	brain.ready = true
-	N :: (BRAIN_STACKS + 1) * BRAIN_SLICES
-	plain := make([]Vec3, N, context.temp_allocator)
-	for i in 0 ..= BRAIN_STACKS do for j in 0 ..< BRAIN_SLICES {
-		lat, lon := math.PI * f32(i) / BRAIN_STACKS, math.TAU * f32(j) / BRAIN_SLICES
-		d := Vec3{math.sin(lat) * math.sin(lon), math.cos(lat), math.sin(lat) * math.cos(lon)}
-		base, r, fold := brain_radius(d)
-		k := i * BRAIN_SLICES + j
-		plain[k] = d * base
-		brain.verts[k].p, brain.verts[k].fold = d * r, fold
+	for &v, i in brain.dots {
+		d := spread(i, BRAIN_DOTS, 0.05)
+		side := linalg.normalize(linalg.cross(d, Vec3{0, 1, 0} if abs(d.y) < 0.9 else Vec3{1, 0, 0}))
+		around := [3]Vec3{d, linalg.normalize(d + side * 0.02), linalg.normalize(d + linalg.cross(d, side) * 0.02)}
+		p, q: [3]Vec3 // with folds, without
+		for a, k in around {
+			base, r, fold := brain_radius(a)
+			p[k], q[k] = a * r, a * base
+			if k == 0 do v.fold = fold
+		}
+		outward :: proc(p: [3]Vec3) -> Vec3 {
+			n := linalg.normalize0(linalg.cross(p[1] - p[0], p[2] - p[0]))
+			return n if linalg.dot(n, p[0]) >= 0 else -n
+		}
+		v.p, v.n, v.base = p[0], outward(p), outward(q)
 	}
-	outward :: proc(u, v, p: Vec3) -> Vec3 {
-		n := linalg.normalize0(linalg.cross(u, v))
-		if n == 0 do return linalg.normalize0(p)
-		return n if linalg.dot(n, p) >= 0 else -n
-	}
-	for i in 0 ..= BRAIN_STACKS do for j in 0 ..< BRAIN_SLICES {
-		k := i * BRAIN_SLICES + j
-		l, r := i * BRAIN_SLICES + (j + BRAIN_SLICES - 1) % BRAIN_SLICES, i * BRAIN_SLICES + (j + 1) % BRAIN_SLICES
-		u, d := max(i - 1, 0) * BRAIN_SLICES + j, min(i + 1, BRAIN_STACKS) * BRAIN_SLICES + j
-		v := &brain.verts[k]
-		v.n = outward(brain.verts[r].p - brain.verts[l].p, brain.verts[d].p - brain.verts[u].p, v.p)
-		v.base = outward(plain[r] - plain[l], plain[d] - plain[u], plain[k])
-	}
-	// Neurons: spread evenly (golden angle), then nudged so that no pattern shows.
 	for &c, i in brain.cells {
-		y := 1 - 2 * (f32(i) + 0.5) / BRAIN_NEURONS
-		a := f32(i) * 2.399963 + hash01(i, 7) * 0.5
-		s := math.sqrt(1 - y * y)
-		d := linalg.normalize(Vec3{s * math.sin(a), y + (hash01(i, 8) - 0.5) * 0.12, s * math.cos(a)})
+		d := spread(i, BRAIN_NEURONS, 0.12)
 		base, _, _ := brain_radius(d)
-		c.p = d * base * 1.01
-		c.base = linalg.normalize(d * {1, 1, 0.6})
+		c = d * base * 1.01
 	}
 	for i in 0 ..< BRAIN_NEURONS {
 		best := [BRAIN_LINKS]f32{0 ..< BRAIN_LINKS = 1e9}
 		for j in 0 ..< BRAIN_NEURONS do if j != i {
-			dist := linalg.length(brain.cells[i].p - brain.cells[j].p)
+			dist := linalg.length(brain.cells[i] - brain.cells[j])
 			at := j
 			for k in 0 ..< BRAIN_LINKS do if dist < best[k] {
 				best[k], dist = dist, best[k]
@@ -201,7 +206,7 @@ brain_init :: proc() {
 // ---------- frames ----------
 
 brain_wanted :: proc() -> bool {
-	return cfg.agent_brain && cfg.animation && cp.term != nil && cp.term.agent.shown == .Working && agent_panel_w() > 0
+	return cfg.agent_brain != .Off && cfg.animation && cp.term != nil && cp.term.agent.shown == .Working && agent_panel_w() > 0
 }
 
 // Milliseconds until the next frame, -1 when there is none. Without the keyboard focus it moves only
@@ -223,21 +228,6 @@ brain_height :: proc(pw, room: f32) -> f32 {
 	return math.round(full * smooth(0, 1, brain.shown))
 }
 
-// A line with soft edges.
-@(private = "file")
-soft_seg :: proc(list: ^[dynamic]Vertex, a, b: [2]f32, w: f32, ca, cb: [4]u8) {
-	d := b - a
-	l := linalg.length(d)
-	if l <= 0 do return
-	n := [2]f32{-d.y, d.x} / l * w
-	ea, eb := [4]u8{ca.r, ca.g, ca.b, 0}, [4]u8{cb.r, cb.g, cb.b, 0}
-	for side in ([2]f32{-1, 1}) {
-		p, q := a + n * side, b + n * side
-		append(list, Vertex{a.x, a.y, 0, 0, ca, 0}, Vertex{b.x, b.y, 0, 0, cb, 0}, Vertex{q.x, q.y, 0, 0, eb, 0})
-		append(list, Vertex{a.x, a.y, 0, 0, ca, 0}, Vertex{q.x, q.y, 0, 0, eb, 0}, Vertex{p.x, p.y, 0, 0, ea, 0})
-	}
-}
-
 // Where signal i is at `clock`: the neurons on its way and how many hops it has made.
 brain_signal :: proc(i: int, clock: f64) -> (path: [BRAIN_HOPS + 1]int, hops: f32) {
 	period := f64(BRAIN_HOPS * BRAIN_HOP_TIME + BRAIN_REST)
@@ -255,136 +245,192 @@ brain_signal :: proc(i: int, clock: f64) -> (path: [BRAIN_HOPS + 1]int, hops: f3
 	return path, f32((t - f64(lap) * period) / BRAIN_HOP_TIME)
 }
 
-draw_brain :: proc(list: ^[dynamic]Vertex, c: [2]f32, size, alpha: f32, st: Brain_Style) {
-	brain_init()
-	yaw := f32(math.mod(brain.clock * BRAIN_TURN, math.TAU))
-	sy, cy := math.sincos(yaw)
-	st_, ct := math.sincos(f32(BRAIN_TILT))
-	// Rows of the rotation: screen right, up, towards the viewer.
-	R := [3]Vec3{{cy, 0, sy}, {sy * st_, ct, -cy * st_}, {-sy * ct, st_, cy * ct}}
-	View :: struct {
-		r:    [3]Vec3,
-		c:    [2]f32,
-		size: f32,
-	}
-	view := View{R, c, size}
-	project :: proc(v: View, p: Vec3) -> (s: [2]f32, z: f32) {
-		z = linalg.dot(v.r[2], p)
-		k := v.size / (1 - 0.16 * z)
-		return {v.c.x + linalg.dot(v.r[0], p) * k, v.c.y - linalg.dot(v.r[1], p) * k}, z
-	}
-	light := light_bg()
-	low := mix(st.base, 0x000000, 0.35) if light else mix(cfg.bg, st.base, 0.06)
-	high := mix(st.base, 0xFFFFFF, 0.45) if light else mix(cfg.bg, st.base, 0.80)
-	glow(list, c, size * 1.35, fade(st.base, alpha * (0.10 if light else 0.14)))
+// A point of a signal's trail; the first one of each signal is its head.
+Brain_Spark :: struct {
+	p:     Vec3,
+	v:     f32, // brightness
+	color: u32,
+	head:  bool,
+}
 
-	// Signals light up the links and neurons they have passed.
-	Lit :: struct {
-		v:     f32,
-		color: u32,
-	}
-	links: [BRAIN_NEURONS][BRAIN_LINKS]Lit
-	cells: [BRAIN_NEURONS]Lit
-	Head :: struct {
-		from, to: int,
-		f:        f32,
-		color:    u32,
-	}
-	heads: [BRAIN_SIGNALS]Head
-	n_heads := 0
+brain_sparks :: proc(clock: f64, st: Brain_Style) -> []Brain_Spark {
+	out := make([dynamic]Brain_Spark, 0, BRAIN_SIGNALS * BRAIN_HOPS * BRAIN_STEPS, context.temp_allocator)
 	for i in 0 ..< BRAIN_SIGNALS {
-		path, hops := brain_signal(i, brain.clock)
-		col := st.sparks[i % len(st.sparks)]
-		for k in 0 ..= BRAIN_HOPS {
-			ago := hops - f32(k)
-			if ago < 0 do break
-			v := math.exp(-ago * 0.75) * (1 - smooth(BRAIN_HOPS, BRAIN_HOPS + BRAIN_REST / BRAIN_HOP_TIME, hops))
-			if v > cells[path[k]].v do cells[path[k]] = {v, col}
-			if k == BRAIN_HOPS do break
-			if ago < 1 {
-				heads[n_heads] = {path[k], path[k + 1], ago, col}
-				n_heads += 1
-			} else do for to, l in brain.links[path[k]] do if to == path[k + 1] && v > links[path[k]][l].v do links[path[k]][l] = {v, col}
+		path, hops := brain_signal(i, clock)
+		end := 1 - smooth(BRAIN_HOPS, BRAIN_HOPS + BRAIN_REST / BRAIN_HOP_TIME, hops)
+		for k in 0 ..< BRAIN_HOPS * BRAIN_STEPS {
+			at := min(hops, BRAIN_HOPS) - f32(k) / BRAIN_STEPS
+			v := math.exp((at - hops) * 0.8) * end
+			if at < 0 || v < 0.03 do break
+			hop := min(int(at), BRAIN_HOPS - 1)
+			a, b := brain.cells[path[hop]], brain.cells[path[hop + 1]]
+			append(&out, Brain_Spark{a + (b - a) * (at - f32(hop)), v, st.sparks[i % len(st.sparks)], k == 0 && hops <= BRAIN_HOPS})
 		}
 	}
+	return out[:]
+}
 
-	// Drawn twice: the far side before the surface, the near side on top of it.
-	network :: proc(list: ^[dynamic]Vertex, v: View, near: bool, alpha: f32, st: Brain_Style, links: ^[BRAIN_NEURONS][BRAIN_LINKS]Lit, cells: ^[BRAIN_NEURONS]Lit, heads: []Head) {
-		pos: [BRAIN_NEURONS][2]f32
-		vis: [BRAIN_NEURONS]f32
-		for &n, i in brain.cells {
-			pos[i], _ = project(v, n.p)
-			facing := linalg.dot(v.r[2], n.base)
-			vis[i] = (smooth(-0.05, 0.4, facing) if near else 0.6 * smooth(0.05, -0.4, facing)) * alpha
-		}
-		idle := mix(st.base, 0xFFFFFF, 0.3)
-		u := v.size / 100
-		for i in 0 ..< BRAIN_NEURONS do for to, l in brain.links[i] {
-			if vis[i] <= 0 && vis[to] <= 0 do continue
-			lit := links[i][l]
-			col := mix(idle, lit.color, min(lit.v * 2, 1)) if lit.v > 0 else idle
-			a := 0.3 + 0.7 * lit.v
-			soft_seg(list, pos[i], pos[to], u * (0.9 + 1.5 * lit.v), fade(col, a * vis[i]), fade(col, a * vis[to]))
-		}
-		for h in heads {
-			a := min(vis[h.from], 1) * (1 - h.f) + vis[h.to] * h.f
-			if a <= 0 do continue
-			p := pos[h.from] + (pos[h.to] - pos[h.from]) * h.f
-			soft_seg(list, pos[h.from], p, u * 2.2, fade(h.color, 0.5 * a), fade(h.color, a))
-			glow(list, p, u * 11, fade(h.color, 0.6 * a), 16)
-			glow(list, p, u * 3.2, fade(0xFFFFFF, a), 8)
-		}
-		for i in 0 ..< BRAIN_NEURONS {
-			if vis[i] <= 0 do continue
-			lit := cells[i]
-			if lit.v > 0.05 do glow(list, pos[i], u * (4 + 6 * lit.v), fade(lit.color, 0.7 * lit.v * vis[i]), 12)
-			glow(list, pos[i], u * (2.2 + 1.4 * lit.v), fade(mix(idle, 0xFFFFFF, 0.3 + 0.7 * lit.v), (0.65 + 0.35 * lit.v) * vis[i]), 8)
-		}
-	}
-	network(list, view, false, alpha, st, &links, &cells, heads[:n_heads])
+Brain_View :: struct {
+	r:    [3]Vec3, // rows of the rotation: screen right, up, towards the viewer
+	c:    [2]f32,
+	size: f32,
+	lamp: Vec3,
+}
 
-	// Surface.
-	Point :: struct {
-		s:   [2]f32,
-		z:   f32,
-		col: [4]u8,
+brain_view :: proc(clock: f64, c: [2]f32, size: f32) -> Brain_View {
+	sy, cy := math.sincos(f32(math.mod(clock * BRAIN_TURN, math.TAU)))
+	st, ct := math.sincos(f32(BRAIN_TILT))
+	r := [3]Vec3{{cy, 0, sy}, {sy * st, ct, -cy * st}, {-sy * ct, st, cy * ct}}
+	return {r, c, size, linalg.normalize(r[0] * -0.45 + r[1] * 0.65 + r[2] * 0.6)}
+}
+
+@(private = "file")
+project :: proc(v: Brain_View, p: Vec3) -> (s: [2]f32, z: f32) {
+	z = linalg.dot(v.r[2], p)
+	k := v.size / (1 - 0.16 * z)
+	return {v.c.x + linalg.dot(v.r[0], p) * k, v.c.y - linalg.dot(v.r[1], p) * k}, z
+}
+
+// How much a point outside the surface (neuron, trail) is turned to the viewer.
+@(private = "file")
+turned :: proc(v: Brain_View, p: Vec3) -> f32 {return linalg.dot(v.r[2], linalg.normalize(p * {1, 1, 0.6}))}
+
+@(private = "file")
+dot_light :: proc(v: Brain_View, d: ^Brain_Dot) -> f32 {
+	return (0.2 + 0.8 * max(linalg.dot(v.lamp, d.n), 0)) * (0.2 + 0.8 * d.fold)
+}
+
+draw_brain :: proc(list: ^[dynamic]Vertex, c: [2]f32, size, shown: f32, st: Brain_Style, look: Brain_Look) {
+	brain_init()
+	v := brain_view(brain.clock, c, size)
+	sparks := brain_sparks(brain.clock, st)
+	glow(list, c, size * 1.35, fade(st.base, shown * 0.10))
+	if look == .Ascii do draw_brain_ascii(list, v, shown, st, sparks)
+	else do draw_brain_particles(list, v, shown, st, sparks)
+}
+
+// ---------- particles ----------
+
+// They fly together when the brain appears and apart when it goes.
+@(private = "file")
+draw_brain_particles :: proc(list: ^[dynamic]Vertex, v: Brain_View, shown: f32, st: Brain_Style, sparks: []Brain_Spark) {
+	speck :: proc(list: ^[dynamic]Vertex, p: [2]f32, r: f32, col: [4]u8) {quad(list, p.x - r, p.y - r, p.x + r, p.y + r, col, 3, -1, -1, 1, 1)}
+	light := light_bg()
+	u := v.size / 100
+	low := mix(st.base, 0xFFFFFF, 0.35) if light else mix(cfg.bg, st.base, 0.6)
+	high := mix(st.base, 0x000000, 0.35) if light else mix(st.base, 0xFFFFFF, 0.2)
+	bright := mix(st.base, 0x000000, 0.6) if light else u32(0xFFFFFF)
+	heads := make([dynamic]Brain_Spark, 0, BRAIN_SIGNALS, context.temp_allocator)
+	for s in sparks do if s.head && turned(v, s.p) > -0.2 do append(&heads, s)
+	t := f32(math.mod(brain.clock, 1000))
+	reserve(list, len(list) + BRAIN_DOTS * 4)
+	for &d, i in brain.dots {
+		facing := linalg.dot(v.r[2], d.base)
+		if facing < 0 && i % 4 != 0 do continue // the far side shines through a little
+		a := 0.15 + 0.85 * smooth(-0.1, 0.4, facing)
+		lum := (0.45 + 0.55 * max(linalg.dot(v.lamp, d.n), 0)) * d.fold
+		if lum < 0.04 do continue // furrows stay empty
+		p := d.p * (1 + 0.012 * math.sin(t * 2 + f32(i)))
+		if shown < 1 {
+			g := smooth(0, 1, shown * 1.6 - 0.6 * hash01(i, 21))
+			p *= 1 + (1 - g) * (0.4 + 1.6 * hash01(i, 22))
+			a *= g
+		}
+		col, r := mix(low, high, lum), u * (0.8 + 0.75 * lum)
+		if facing > 0 do for h in heads { 	// a passing signal lights up the particles around it
+			q := h.p - d.p
+			if abs(q.x) > 0.142 || abs(q.y) > 0.142 do continue
+			near := 1 - linalg.dot(q, q) / 0.02
+			if near > 0 {
+				col = mix(col, h.color if !light else st.base, near)
+				a, r, lum = max(a, near), r + u * 0.5 * near, max(lum, near)
+			}
+		}
+		s, _ := project(v, p)
+		speck(list, s, r, fade(col, a * min(0.06 + 1.3 * lum, 1)))
 	}
-	pts := make([]Point, len(brain.verts), context.temp_allocator)
-	lamp := linalg.normalize(R[0] * -0.45 + R[1] * 0.65 + R[2] * 0.6)
-	for &v, i in brain.verts {
-		pts[i].s, pts[i].z = project(view, v.p)
-		facing := linalg.dot(R[2], v.base)
-		lum := (0.2 + 0.8 * max(linalg.dot(lamp, v.n), 0)) * (0.35 + 0.65 * v.fold)
-		col := mix(low, high, lum)
-		if !light do col = mix(col, st.sparks[0] if st.base != GEMINI_BLUE else 0x8AB8FF, 0.55 * (1 - smooth(0, 0.65, facing)))
-		pts[i].col = fade(col, alpha * 0.8 * smooth(-0.02, 0.22, facing))
-	}
-	// Back to front by counting sort: the lobes cover each other.
-	BUCKETS :: 128
-	Quad :: struct {
-		a, b, c, d: i32,
-		next:       i32,
-	}
-	first: [BUCKETS]i32
-	for &f in first do f = -1
-	quads := make([dynamic]Quad, 0, len(brain.verts), context.temp_allocator)
-	for i in 0 ..< BRAIN_STACKS do for j in 0 ..< BRAIN_SLICES {
-		a, b := i32(i * BRAIN_SLICES + j), i32(i * BRAIN_SLICES + (j + 1) % BRAIN_SLICES)
-		e, f := b + BRAIN_SLICES, a + BRAIN_SLICES
-		u, w := pts[e].s - pts[a].s, pts[f].s - pts[b].s
-		if u.x * w.y - u.y * w.x <= 0 do continue // faces away
-		if pts[a].col.a | pts[b].col.a | pts[e].col.a | pts[f].col.a == 0 do continue
-		z := (pts[a].z + pts[e].z) / 2
-		k := clamp(int((z + 1.2) / 2.4 * BUCKETS), 0, BUCKETS - 1)
-		append(&quads, Quad{a, b, e, f, first[k]})
-		first[k] = i32(len(quads) - 1)
-	}
-	reserve(list, len(list) + len(quads) * 6)
-	for k in first do for q := k; q >= 0; q = quads[q].next {
-		for idx in ([6]i32{quads[q].a, quads[q].b, quads[q].c, quads[q].a, quads[q].c, quads[q].d}) {
-			p := &pts[idx]
-			append(list, Vertex{p.s.x, p.s.y, 0, 0, p.col, 0})
+	// The circuit: dotted links and the neurons.
+	idle := mix(st.base, bright, 0.45)
+	for c, i in brain.cells {
+		f := smooth(-0.05, 0.4, turned(v, c)) * shown * shown
+		if f <= 0 do continue
+		s, _ := project(v, c)
+		speck(list, s, u * 1.9, fade(idle, 0.9 * f))
+		for to in brain.links[i] do for k in 1 ..< 8 {
+			q, _ := project(v, c + (brain.cells[to] - c) * f32(k) / 8)
+			speck(list, q, u * 0.8, fade(idle, 0.65 * f))
 		}
 	}
-	network(list, view, true, alpha, st, &links, &cells, heads[:n_heads])
+	for s in sparks {
+		f := smooth(-0.05, 0.3, turned(v, s.p)) * shown * shown
+		if f <= 0 do continue
+		p, _ := project(v, s.p)
+		if s.head do glow(list, p, u * 11, fade(s.color if !light else st.base, 0.6 * f), 16)
+		speck(list, p, u * (1.1 + 1.7 * s.v), fade(mix(s.color, bright, 0.8 if s.head else 0.2) if !light else bright, (0.3 + 0.7 * s.v) * f))
+	}
+}
+
+// ---------- characters ----------
+
+Brain_Char :: struct {
+	ch:    u8, // 0: empty
+	color: u32,
+	z:     f32,
+}
+
+// The picture as cols x rows characters of cw x ch pixels; v.c is relative to the grid's corner.
+brain_ascii :: proc(v: Brain_View, cols, rows: int, cw, ch: f32, st: Brain_Style, sparks: []Brain_Spark) -> []Brain_Char {
+	grid := make([]Brain_Char, cols * rows, context.temp_allocator)
+	ramp := string(BRAIN_RAMP)
+	light := light_bg()
+	low := mix(st.base, 0xFFFFFF, 0.25) if light else mix(cfg.bg, st.base, 0.4)
+	high := mix(st.base, 0x000000, 0.45) if light else mix(st.base, 0xFFFFFF, 0.15)
+	at :: proc(v: Brain_View, p: Vec3, cols, rows: int, cw, ch: f32) -> (int, f32) {
+		s, z := project(v, p)
+		x, y := int(math.floor(s.x / cw)), int(math.floor(s.y / ch))
+		return y * cols + x if x >= 0 && x < cols && y >= 0 && y < rows else -1, z
+	}
+	for &d in brain.dots {
+		if linalg.dot(v.r[2], d.base) < 0 do continue
+		i, z := at(v, d.p, cols, rows, cw, ch)
+		if i < 0 || grid[i].ch != 0 && grid[i].z >= z do continue // something is in front of it
+		lum := clamp(dot_light(v, &d), 0, 1)
+		grid[i] = {ramp[min(int(lum * f32(len(ramp))), len(ramp) - 1)], mix(low, high, lum), z}
+	}
+	// The points are scattered: a character none of them fell on takes its neighbour's.
+	for y in 0 ..< rows do for x in 1 ..< cols - 1 {
+		i := y * cols + x
+		if grid[i].ch == 0 && grid[i - 1].ch != 0 && grid[i + 1].ch != 0 do grid[i] = grid[i - 1]
+	}
+	top := u32(0x000000) if light else u32(0xFFFFFF)
+	for c in brain.cells {
+		if turned(v, c) < 0.1 do continue
+		if i, z := at(v, c, cols, rows, cw, ch); i >= 0 do grid[i] = {'o', mix(st.base, top, 0.5), z}
+	}
+	#reverse for s in sparks { 	// heads last
+		if turned(v, s.p) < 0.05 || s.v < 0.12 do continue
+		if i, z := at(v, s.p, cols, rows, cw, ch); i >= 0 {
+			grid[i] = {'@' if s.head else '*' if s.v > 0.5 else '+', mix(st.base, top if s.head || light else s.color, 0.3 + 0.7 * s.v), z}
+		}
+	}
+	return grid
+}
+
+@(private = "file")
+draw_brain_ascii :: proc(list: ^[dynamic]Vertex, v: Brain_View, shown: f32, st: Brain_Style, sparks: []Brain_Spark) {
+	K :: BRAIN_ASCII_SCALE
+	cw, ch := f32(fonts.cell_w) * K, f32(fonts.cell_h) * K
+	cols, rows := int(v.size * 2.3 / cw), int(v.size * 2.1 / ch)
+	corner := v.c - {f32(cols) * cw, f32(rows) * ch} / 2
+	in_grid := v
+	in_grid.c = v.c - corner
+	for c, i in brain_ascii(in_grid, cols, rows, cw, ch, st, sparks) {
+		if c.ch == 0 || hash01(i, 23) >= shown do continue // characters come and go one by one
+		f := max(face_for(rune(c.ch), 0), 0)
+		g := get_glyph(f, glyph_index(f, u32(c.ch)))
+		if !g.ok do continue
+		x := corner.x + f32(i % cols) * cw + g.left * K
+		y := corner.y + f32(i / cols) * ch + (f32(fonts.ascent) - g.top) * K
+		quad(list, x, y, x + g.w * K, y + g.h * K, fade(c.color, 1), 1, g.u0, g.v0, g.u1, g.v1)
+	}
 }

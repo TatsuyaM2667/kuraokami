@@ -113,7 +113,7 @@ COMMON_SETTINGS := [?]Setting {
 	{"agent-splash-name", "", "", "起動アニメーションのあいさつに出す名前"},
 	{"agent-splash-font", "Noto Serif, DejaVu Serif, serif", "", "起動アニメーションの大きな文字のフォント"},
 	{"agent-panel", "true", "true|false", "フォーカス中の Claude Code・Codex・Gemini CLI・opencode・Antigravity の情報を右に出すパネル"},
-	{"agent-brain", "true", "true|false", "エージェントの作業中に、右パネルで回る脳のアニメーション"},
+	{"agent-brain", "particles", "particles|ascii|off", "エージェントの作業中に、右パネルで回る脳のアニメーション（粒子か文字）"},
 	{"dock-position", "bottom", "bottom|top|left|right", "ドックを出す場所"},
 	{"dock-size", "0.3", "", "ドックの大きさ。ウィンドウに対する割合で 0.1〜0.8"},
 	{"dock-command", "", "", "ドックで動かすコマンド。空ならシェル"},

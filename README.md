@@ -140,7 +140,7 @@ Claude Code、opencode、Codex、Gemini CLI、aider などを**いつも通り�
 | コマンド | よく使うスラッシュコマンドをクリックで入力欄に入れる |
 | 履歴 | そのフォルダの過去のセッションを開き直す |
 
-作業中は、パネルの下で 3D の脳が回り、ニューロンの回路を信号が走ります。色はモデルの提供元（Anthropic、OpenAI、Google など）で変わります。いらなければ `agent-brain = false` です。
+作業中は、パネルの下で粒子の 3D の脳が回り、ニューロンの回路を信号が走ります。色はモデルの提供元（Anthropic、OpenAI、Google など）で変わります。`agent-brain = ascii` にすると文字で描き、`off` で消えます。
 
 出る項目はエージェントによって違います（たとえば Gemini CLI には Effort とプランの使用率がありません）。値は、各エージェントが手元に書いている記録から読みます。
 
@@ -199,7 +199,7 @@ Linux（Ryzen 7 7735HS / Radeon 680M、Wayland）での実測です。
 
 ```sh
 ./build.sh debug                                   # デバッグビルド
-odin test src -extra-linker-flags:"-L$(pwd)/lib"   # テスト
+odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:ODIN_TEST_THREADS=1   # テスト
 ```
 
 ソースの構成、テストと計測の方法は [ビルドとコードの歩き方](https://kuraokami.pages.dev/#/contributing) にあります。

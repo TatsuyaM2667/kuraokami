@@ -106,9 +106,8 @@ test_mode_2027 :: proc(tt: ^testing.T) {
 
 @(test)
 test_preedit_config :: proc(tt: ^testing.T) {
-	old := cfg
-	defer cfg = old
-	config_defaults()
+	fg, bg, ul := cfg.preedit_fg, cfg.preedit_bg, cfg.preedit_ul // only these: the tests share cfg and run at the same time
+	defer cfg.preedit_fg, cfg.preedit_bg, cfg.preedit_ul = fg, bg, ul
 	errs := make([dynamic]string, context.temp_allocator)
 	config_apply_text("preedit-foreground = #102030\npreedit-background = #405060\npreedit-underline = curly\n", &errs)
 	testing.expect(tt, len(errs) == 0 && cfg.preedit_fg == 0x102030 && cfg.preedit_bg == 0x405060 && cfg.preedit_ul == .Curly)

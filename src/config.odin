@@ -74,7 +74,7 @@ Config :: struct {
 	agent_splash:   bool, // launch animation when Claude Code starts in a pane
 	agent_splash_name: string, // name in the greeting ("" = $USER)
 	agent_splash_font: string, // font of the big title
-	agent_brain:    bool, // 3D brain in that panel while the agent works
+	agent_brain:    Brain_Look, // 3D brain in that panel while the agent works
 	agent_panel:    bool, // right-hand panel for the focused Claude Code (model, tokens, tasks, ...)
 	ui_font:            string, // proportional font for the tab bar
 	ui_font_scale:      f32,
@@ -168,7 +168,7 @@ config_defaults :: proc() {
 		agent_splash = true,
 		agent_splash_font = "Noto Serif, DejaVu Serif, serif",
 		agent_panel = true,
-		agent_brain = true,
+		agent_brain = .Particles,
 		ui_font            = "Noto Sans CJK JP, Noto Sans, Inter, Cantarell, DejaVu Sans, sans-serif",
 		ui_font_scale      = 0.9,
 		fetch_logo_size    = {30, 14},
@@ -426,7 +426,13 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 		case "agent-splash-name": cfg.agent_splash_name = strings.clone(v)
 		case "agent-splash-font": cfg.agent_splash_font = strings.clone(v)
 		case "agent-panel": cfg.agent_panel = parse_bool(v)
-		case "agent-brain": cfg.agent_brain = parse_bool(v)
+		case "agent-brain":
+			switch v {
+			case "particles", "true": cfg.agent_brain = .Particles
+			case "ascii": cfg.agent_brain = .Ascii
+			case "off", "false": cfg.agent_brain = .Off
+			case: bad = true
+			}
 		case "agent-sidebar":
 			if v == "auto" || v == "always" || v == "never" || v == "collapsed" do cfg.agent_sidebar = strings.clone(v)
 			else do bad = true

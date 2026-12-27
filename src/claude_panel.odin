@@ -1188,7 +1188,11 @@ draw_agent_panel :: proc(w, h: int) {
 	}
 	if brain_h > 0 {
 		full := pw * 0.68
-		draw_brain(list, {X0 + pw / 2, cp.view_bottom + full * 0.47}, full * 0.44, brain.shown, brain_style(cp.kind, cp.provider, cp.model))
+		flush(list, fonts.atlas)
+		scissor(int(X0), int(cp.view_bottom), int(pw), int(brain_h))
+		draw_brain(list, {X0 + pw / 2, cp.view_bottom + full * 0.47}, full * 0.44, brain.shown, brain_style(cp.kind, cp.provider, cp.model), cfg.agent_brain)
+		flush(list, fonts.atlas)
+		scissor(0, 0, w, h)
 	}
 }
 

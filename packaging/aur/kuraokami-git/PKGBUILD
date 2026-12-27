@@ -41,7 +41,7 @@ build() {
 
 check() {
 	cd kuraokami
-	PATH="$(_odin_path):$PATH" odin test src -extra-linker-flags:"-L$PWD/lib" \
+	PATH="$(_odin_path):$PATH" odin test src -extra-linker-flags:"-L$PWD/lib" -define:ODIN_TEST_THREADS=1 \
 		-define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456
 }
 

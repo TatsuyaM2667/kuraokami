@@ -12,7 +12,7 @@ git clone https://github.com/TatsuyaM2667/kuraokami
 cd kuraokami
 ./build.sh            # release（-o:speed）
 ./build.sh debug      # デバッグビルド
-odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456
+odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456 -define:ODIN_TEST_THREADS=1
 ```
 
 必要なのは Odin（dev-2026-11 以降）と、同梱の kb_text_shape をビルドするための C コンパイラ（Zig の `zig cc`。無いとき、または失敗したときは `cc`）だけです。**C++・Python・JVM は使いません**（プロジェクトの方針です）。
