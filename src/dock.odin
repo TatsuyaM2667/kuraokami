@@ -110,7 +110,7 @@ dock_drag_to :: proc(px, py: int) {
 	case "bottom": size = 1 - y
 	}
 	app.dock_size = clamp(size, 0.1, 0.8)
-	layout()
+	layout(true)
 }
 
 // The resize_* actions, when no split of the tab is in the way: vertical, the divider moves right by delta.
@@ -118,7 +118,7 @@ dock_resize :: proc(vertical: bool, delta: f32) {
 	if !app.dock_on || vertical != dock_beside() do return
 	near := cfg.dock_position == "top" || cfg.dock_position == "left"
 	app.dock_size = clamp(dock_ratio() + (delta if near else -delta), 0.1, 0.8)
-	layout()
+	layout(true)
 }
 
 draw_dock :: proc(blink: f32) {

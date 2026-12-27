@@ -39,7 +39,7 @@ fuzz_token :: proc(b: ^strings.Builder) {
 	case 0, 1:
 		strings.write_string(b, fuzz_pick({"a", "hello world", " ", "~", "0123456789abcdefghij"}))
 	case 2:
-		strings.write_string(b, fuzz_pick({"漢", "字かな", "é", "\u0301", "\u200D", "\uFE0F", "👨‍👩‍👧", "🇯🇵", "\U0001F600", "①", "ｱ", "\U0010EEEE\u0305"}))
+		strings.write_string(b, fuzz_pick({"漢", "字かな", "é", "\u0301", "\u200D", "\uFE0F", "❤", "\uFE0E", "ﾞ", "क", "्", "ि", "👨‍👩‍👧", "🇯🇵", "\U0001F600", "①", "ｱ", "\U0010EEEE\u0305"}))
 	case 3: // broken and odd UTF-8
 		strings.write_string(b, fuzz_pick({"\xff", "\xc3", "\xe3\x81", "\xf0\x9f\x98", "\xed\xa0\x80", "\xc0\x80", "\xf4\x90\x80\x80", "\x80\x80"}))
 	case 4: // C0 and C1
@@ -65,7 +65,7 @@ fuzz_token :: proc(b: ^strings.Builder) {
 	case 9: // ESC sequences
 		strings.write_string(b, fuzz_pick({"\x1b7", "\x1b8", "\x1bD", "\x1bE", "\x1bM", "\x1bc", "\x1b#8", "\x1b(0", "\x1b(B", "\x1bH", "\x1b=", "\x1b>", "\x1b", "\x1b\\"}))
 	case 10: // modes that change how text is stored
-		strings.write_string(b, fuzz_pick({"\x1b[?1049h", "\x1b[?1049l", "\x1b[?47h", "\x1b[?1047l", "\x1b[4h", "\x1b[4l", "\x1b[?7l", "\x1b[?7h", "\x1b[?6h", "\x1b[?6l", "\x1b[?69h", "\x1b[?2026h", "\x1b[?2026l", "\x1b[?1h", "\x1b[?25l"}))
+		strings.write_string(b, fuzz_pick({"\x1b[?1049h", "\x1b[?1049l", "\x1b[?47h", "\x1b[?1047l", "\x1b[4h", "\x1b[4l", "\x1b[?7l", "\x1b[?7h", "\x1b[?6h", "\x1b[?6l", "\x1b[?69h", "\x1b[?2026h", "\x1b[?2026l", "\x1b[?2027h", "\x1b[?2027l", "\x1b[?1h", "\x1b[?25l"}))
 	case 11: // scroll regions and margins
 		fmt.sbprintf(b, "\x1b[%d;%dr", rand.int_max(50) - 5, rand.int_max(50) - 5)
 		if rand.int_max(2) == 0 do fmt.sbprintf(b, "\x1b[%d;%ds", rand.int_max(150), rand.int_max(150))

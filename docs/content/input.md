@@ -97,7 +97,7 @@ CSI  キーコード ; 修飾 [: イベント] [; 文字]  u
 
 ## IME（日本語入力）
 
-IME で変換している間、kuraokami は SDL から `TEXT_EDITING`（変換中の文字列 = **preedit**）を受け取り、カーソル位置に下線付きで表示します。確定すると `TEXT_INPUT` で確定した文字列が届き、それを PTY に送ります。
+IME で変換している間、kuraokami は SDL から `TEXT_EDITING`（変換中の文字列 = **preedit**）を受け取り、カーソル位置に下線付きで表示します（見た目は `preedit-foreground`、`preedit-background`、`preedit-underline` で変えられます）。確定すると `TEXT_INPUT` で確定した文字列が届き、それを PTY に送ります。
 
 | 問題 | 対策 |
 |---|---|

@@ -45,7 +45,7 @@ window_blur :: proc(window: ^sdl.Window, on: bool) -> bool {
 	props := sdl.GetWindowProperties(window)
 	display := sdl.GetPointerProperty(props, sdl.PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nil)
 	surface := sdl.GetPointerProperty(props, sdl.PROP_WINDOW_WAYLAND_SURFACE_POINTER, nil)
-	if display == nil || surface == nil do return false // X11
+	if display == nil || surface == nil do return !on // X11
 	return wayland_blur(display, surface, on)
 }
 

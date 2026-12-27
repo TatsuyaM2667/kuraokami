@@ -186,6 +186,7 @@ Term :: struct {
 	insert,
 	reverse,
 	sync_output: bool,
+	graphemes:   bool, // mode 2027: grapheme clusters by the book, emoji are always two cells wide
 	sync_since:  time.Tick, // mode 2026 is honored for at most 1 s (a program that dies mid-frame must not freeze the pane)
 	cursor_hidden:                                                                                              bool,
 	alt_scroll:                                                                                                 bool,
@@ -827,8 +828,9 @@ put_ascii_run :: proc(t: ^Term, s: []u8) {
 put_utf8_run :: proc(t: ^Term, data: []u8, start: int) -> int {
 	if t.insert || !t.autowrap || t.wrap_pending {flush_pending(t); return start}
 	// On the pending row everything from the cursor on is stale: skip the wide-half checks there.
-	if !pend_reach(t) do return utf8_run(t, data, start, t.cols)
-	end := utf8_run(t, data, start, t.cx)
+	if t.graphemes {flush_pending(t); return utf8_run(t, data, start, t.cols, true)}
+	if !pend_reach(t) do return utf8_run(t, data, start, t.cols, false)
+	end := utf8_run(t, data, start, t.cx, false)
 	t.pend_w = max(t.pend_w, t.cx + 1 if t.wrap_pending else t.cx)
 	return end
 }
@@ -839,7 +841,7 @@ put_utf8_run :: proc(t: ^Term, data: []u8, start: int) -> int {
 @(private = "file")
 // No bounds checks inside: every data index is tested against len(data) and every cell index against
 // cols (= len(l), checked on entry) before use. The fuzzer runs this with checks on.
-utf8_run :: proc(t: ^Term, data: []u8, start, check_to: int) -> int #no_bounds_check {
+utf8_run :: proc(t: ^Term, data: []u8, start, check_to: int, $GRAPHEMES: bool) -> int #no_bounds_check {
 	l := row(t, t.cy)
 	cx, cols := t.cx, t.cols
 	if len(l) != cols || cx < 0 || cx >= cols || start < 0 do return start
@@ -847,6 +849,7 @@ utf8_run :: proc(t: ^Term, data: []u8, start, check_to: int) -> int #no_bounds_c
 		px := cx - 1
 		if l[px].wide == 2 && px > 0 do px -= 1
 		if l[px].ch >= CLUSTER_BASE do return start // may end in ZWJ: the next character could join it
+		when GRAPHEMES do if may_join(l[px].ch) do return start
 	}
 	ascii_ok := !t.charset_g0_line // DEC line drawing remaps ASCII: leave that to put_ascii
 	c := t.pen
@@ -876,6 +879,7 @@ utf8_run :: proc(t: ^Term, data: []u8, start, check_to: int) -> int #no_bounds_c
 		}
 		w := rune_width(r)
 		if w == 0 || cx + w > cols do break loop
+		when GRAPHEMES do if may_join(r) do break loop
 		if cx < check_to && (l[cx].wide != 0 || (w == 2 && l[cx + 1].wide != 0)) do break loop
 		c.ch = r
 		c.wide = 1 if w == 2 else 0
@@ -919,13 +923,75 @@ put_char :: proc(t: ^Term, ch: rune) {
 	w := rune_width(ch)
 	// Grapheme joining: combining marks, ZWJ sequences, and regional-indicator pairs (flags).
 	if p := prev_cell(t); p != nil && p.ch != ' ' && p.ch != 0 {
-		lr, cnt := last_rune(t, p.ch)
-		if w == 0 || lr == ZWJ || (is_ri(ch) && is_ri(lr) && cnt == 1) {
-			cluster_append(t, p, ch)
-			return
+		if t.graphemes {
+			if joins(t, p.ch, ch) {
+				wider := p.wide == 0 && makes_wide(t, p.ch, ch)
+				cluster_append(t, p, ch)
+				if wider do widen_prev(t)
+				return
+			}
+		} else {
+			lr, cnt := last_rune(t, p.ch)
+			if w == 0 || lr == ZWJ || (is_ri(ch) && is_ri(lr) && cnt == 1) {
+				cluster_append(t, p, ch)
+				return
+			}
 		}
 	}
 	if w == 0 do return
+	put_cell(t, ch, w)
+}
+
+// ---------- mode 2027: grapheme clusters ----------
+
+// Could this character belong to the one before it, or keep the next one, although it is not of width 0? Too many
+// is fine, they only take the slow path. Not in here: Latin, symbols, CJK, Hangul syllables, halfwidth forms.
+may_join :: #force_inline proc(r: rune) -> bool {
+	return r >= 0x300 && !(r >= 0x2010 && r < 0x2CEF) && !(r >= 0x2E80 && r < 0x302A) && !(r >= 0x3030 && r < 0xA4D0) && !(r >= 0xAC00 && r < 0xD7A4) && !(r >= 0xFF00 && r < 0xFF9E)
+}
+
+// Does r continue the cluster that ends in the cell with prev (UAX #29)?
+joins :: proc(t: ^Term, prev, r: rune) -> bool {
+	buf: [4]u8
+	s := cell_text(t, prev, &buf)
+	if len(s) > 256 do return false // shortcut: no real character is that long, and every step reads all of it
+	// Extend, ZWJ and SpacingMark (with the two vowels that are not marks by category) always do
+	if r == ZWJ || unicode.is_gcb_extend_class(r) || unicode.is_spacing_mark(r) || r == 0x0E33 || r == 0x0EB3 do return true
+	next, n := utf8.encode_rune(r)
+	count, _, _ := utf8.grapheme_count(strings.concatenate({s, string(next[:n])}, context.temp_allocator))
+	return count == 1
+}
+
+// Emoji take two cells: those made of a narrow character by VS16 or a skin tone, and ZWJ sequences. A halfwidth
+// kana with its sound mark keeps the two cells it has everywhere else.
+makes_wide :: proc(t: ^Term, prev, r: rune) -> bool {
+	if r == 0xFF9E || r == 0xFF9F do return true
+	buf: [4]u8
+	first, _ := utf8_first(cell_text(t, prev, &buf))
+	pictograph := unicode.is_emoji_extended_pictographic(first)
+	if r == 0xFE0F do return pictograph || (first >= '0' && first <= '9') || first == '#' || first == '*'
+	return pictograph && (unicode.is_emoji_modifier(r) || unicode.is_emoji_extended_pictographic(r))
+}
+
+// The narrow character before the cursor becomes a wide one: takes it back and writes it again, so what is to its
+// right, the end of the line and insert mode are treated like for any wide character.
+widen_prev :: proc(t: ^Term) {
+	x := t.cx if t.wrap_pending else t.cx - 1
+	if t.cols < 2 || (x == t.cols - 1 && !t.autowrap) do return
+	l := row(t, t.cy)
+	c, pen, link, last := l[x], t.pen, t.cur_link, t.last_char
+	if t.insert {
+		copy(l[x:], l[x + 1:])
+		l[t.cols - 1] = blank_cell(t)
+	}
+	t.cx, t.wrap_pending = x, false
+	t.pen, t.cur_link = c, cell_link(c)
+	put_cell(t, c.ch, 2)
+	t.pen, t.cur_link, t.last_char = pen, link, last
+}
+
+// Writes a character or cluster of width w at the cursor and moves it on.
+put_cell :: proc(t: ^Term, ch: rune, w: int) {
 	if w == 2 && t.cols < 2 do return // a one-column screen has no room for a wide character, even after wrapping
 	if t.wrap_pending && t.autowrap {
 		row_ln(t, t.cy).wrapped = true
@@ -1207,7 +1273,7 @@ full_reset :: proc(t: ^Term) {
 	t.progress, t.color_notify = {}, false
 	cursors_clear(t)
 	t.cursors_fg, t.cursors_bg, t.vis_notify, t.paste_mime = {}, {}, false, false
-	t.size_notify, t.pointer_depth = false, {}
+	t.size_notify, t.graphemes, t.pointer_depth = false, false, {}
 	t.cx, t.cy = 0, 0
 	t.top, t.bot = 0, t.rows - 1
 	t.app_cursor, t.app_keypad, t.bracketed, t.focus_events, t.mouse_sgr =
@@ -1342,6 +1408,8 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 					st = 1 if t.bracketed else 2
 				case 2026:
 					st = 1 if t.sync_output else 2
+				case 2027:
+					st = 1 if t.graphemes else 2
 				case 2031:
 					st = 1 if t.color_notify else 2
 				case 2033:
@@ -1565,6 +1633,8 @@ set_mode_private :: proc(t: ^Term, m: int, on: bool) {
 	case 2004:
 		t.bracketed = on
 		if on && t.typed != "" {reply(t, t.typed); delete(t.typed); t.typed = ""}
+	case 2027:
+		t.graphemes = on
 	case 2031:
 		t.color_notify = on
 	case 2033:

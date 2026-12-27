@@ -158,7 +158,7 @@ float_place :: proc(tab: ^Tab, r: Rect) {
 	a := app.tab_area
 	w, h := f32(max(a.w, 1)), f32(max(a.h, 1))
 	tab.over_rect = {(f32(r.x - a.x) + 0.5) / w, (f32(r.y - a.y) + 0.5) / h, (f32(r.w) + 0.5) / w, (f32(r.h) + 0.5) / h} // + 0.5: back to the same pixel
-	layout()
+	layout(true)
 }
 
 // The resize_* actions: right and down make it larger, around its middle.
@@ -167,7 +167,7 @@ float_resize :: proc(tab: ^Tab, vertical: bool, delta: f32) {
 	size := clamp(tab.over_rect[i + 2] + delta, 0.2, 1)
 	tab.over_rect[i] = clamp(tab.over_rect[i] - (size - tab.over_rect[i + 2]) / 2, 0, 1 - size)
 	tab.over_rect[i + 2] = size
-	layout()
+	layout(true)
 }
 
 // The swap_* actions, when there is no other pane inside to change places with.

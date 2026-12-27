@@ -89,6 +89,9 @@ keybind = ctrl+shift+t=new_tab
 | `custom-shader-animation` | `true` | シェーダーの `iTime` を進め、フォーカス中は毎フレーム描く |
 | `inactive-pane-dim` | `0` | フォーカスのないペインを背景色に近づけて暗くする。`0`（しない）〜 `0.9`。同時入力の間は暗くしない |
 | `ambiguous-width` | `narrow` | `○` `※` `→` などの曖昧幅の文字を、1 マス（`narrow`）で表示するか 2 マス（`wide`）で表示するか。すでに画面にある文字の幅は変わらない（[Unicode と文字幅](#/unicode)） |
+| `preedit-foreground` | `none` | IME で変換中の文字の色。`none` なら文字色のまま |
+| `preedit-background` | `none` | IME で変換中の文字の背景。`none` なら背景色を少し文字色に寄せた色 |
+| `preedit-underline` | `single` | IME で変換中の文字の下線: `none` / `single` / `double` / `curly` / `dotted` / `dashed` |
 | `dock-position` | `bottom` | [ドック](#/everyday)を出す場所: `bottom` / `top` / `left` / `right` |
 | `dock-size` | `0.3` | ドックの大きさ。ウィンドウに対する割合で 0.1〜0.8 |
 | `dock-command` | — | ドックで動かすコマンド。未指定ならシェル |

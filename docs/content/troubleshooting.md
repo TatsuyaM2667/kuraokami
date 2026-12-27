@@ -29,7 +29,7 @@ kuraokami -e sh
 
 | 症状 | 原因と対策 |
 |---|---|
-| 罫線や Powerline 記号がずれる・欠ける | Nerd Font が入っていない。`JetBrainsMono Nerd Font` などを入れる |
+| Powerline 記号やアイコンがずれる・欠ける | Nerd Font が入っていない。`JetBrainsMono Nerd Font` などを入れる（罫線・ブロック・点字は kuraokami が自分で描くので、フォントに関係しない） |
 | ある記号の幅が 1 か 2 か食い違い、行が崩れる | アプリとターミナルで文字幅表の版が違う（[Unicode と文字幅](#/unicode)）。多くは曖昧幅の文字 |
 | SSH 先で色が出ない・キーがおかしい | 先方に `xterm-256color` の terminfo はあるはず。`TERM` を確認する |
 | 背景が透けすぎる | `background-opacity = 1` |

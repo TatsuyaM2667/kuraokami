@@ -181,16 +181,36 @@ is_emoji :: #force_inline proc(cp: rune) -> bool {
 	return cp >= 0x1F000 || (cp >= 0x2600 && cp < 0x2800 && rune_width(cp) == 2)
 }
 
+// Drawn as a character of the text or as a color emoji? Default: whatever cp usually is.
+Presentation :: enum {Default, Text, Emoji}
+
+// The variation selector for text decides, and a narrow character that takes two cells became an emoji (mode 2027).
+presentation :: proc(c: Cell, first: rune, text: string) -> Presentation {
+	if c.ch < CLUSTER_BASE do return .Default
+	if strings.has_prefix(text[utf8.rune_size(first):], "\uFE0E") do return .Text
+	return .Emoji if c.wide == 1 && first < 0xFF00 && rune_width(first) == 1 else .Default // from U+FF00: halfwidth kana
+}
+
+// Face index for what is in a cell, or BOX_FACE.
+cell_face :: proc(s: ^Snap, c: Cell, style: int) -> int {
+	if is_box(c.ch) do return BOX_FACE
+	buf: [4]u8
+	text := snap_text(s, c.ch, &buf)
+	first, _ := utf8_first(text)
+	return max(face_for(first, style, presentation(c, first, text)), 0)
+}
+
 // Face index that can render cp (wide pictographs prefer a color emoji font).
-face_for :: proc(cp: rune, style: int) -> int {
-	if cp < 0x80 do return style
-	emoji := is_emoji(cp)
+face_for :: proc(cp: rune, style: int, want := Presentation.Default) -> int {
+	if cp < 0x80 && want != .Emoji do return style
+	emoji := want == .Emoji || (want == .Default && is_emoji(cp))
 	if !emoji {
 		if kf_has(fonts.faces[style], u32(cp)) != 0 do return style
 		if kf_has(fonts.faces[0], u32(cp)) != 0 do return 0
 	}
-	if idx, ok := fonts.fb_cache[cp]; ok do return idx
-	if !emoji do for i in 4 ..< len(fonts.faces) {
+	key := cp | rune(want) << 24
+	if idx, ok := fonts.fb_cache[key]; ok do return idx
+	if !emoji && want != .Text do for i in 4 ..< len(fonts.faces) {
 		if i == fonts.ui_face || i == fonts.title_face || i == fonts.greet_face do continue // different pixel size: never a terminal fallback
 		if kf_has(fonts.faces[i], u32(cp)) != 0 {fonts.fb_cache[cp] = i; return i}
 	}
@@ -212,7 +232,8 @@ face_for :: proc(cp: rune, style: int) -> int {
 		}
 		if path != "" do delete(path)
 	}
-	fonts.fb_cache[cp] = idx
+	if idx < 0 && want != .Default do idx = face_for(cp, style) // no such font: better the other look than none
+	fonts.fb_cache[key] = idx
 	return idx
 }
 
@@ -241,6 +262,11 @@ atlas_put :: proc(px: []u8, w, h: int) -> (uv: [4]f32, ok: bool) {
 get_glyph :: proc(face: int, gid: u32) -> Glyph {
 	key := u64(face) << 32 | u64(gid)
 	if g, ok := fonts.glyphs[key]; ok do return g
+	if face == BOX_FACE {
+		g := box_glyph(rune(gid))
+		if g.ok do fonts.glyphs[key] = g
+		return g
+	}
 	g: Glyph
 	w, h, left, top, pitch, color: c.int
 	scale, adv: f32
@@ -338,8 +364,12 @@ shape_run :: proc(face: int, cps: []u32, cells: []u16) -> []Shaped_Glyph {
 	cluster_start: f32
 	cur := u32(max(u32))
 	for i in 0 ..< n {
-		if cl[i] != cur {cur = cl[i]; cluster_start = pen}
 		ci := min(int(cl[i]), len(cells) - 1)
+		if cl[i] != cur {
+			cur = cl[i]
+			// the sound mark of a halfwidth kana goes next to it, although both are in one cell (mode 2027)
+			if !(i > 0 && cells[ci] == out[i - 1].cell && (cps[ci] == 0xFF9E || cps[ci] == 0xFF9F)) do cluster_start = pen
+		}
 		out[i] = {gids[i], cells[ci], pen - cluster_start + f32(xoff[i]) / 64, f32(yoff[i]) / 64}
 		pen += f32(xadv[i]) / 64
 	}
@@ -493,11 +523,10 @@ glyph_at :: proc(list: ^[dynamic]Vertex, g: Glyph, x, baseline: f32, fg: [4]u8) 
 
 // Single codepoint, unshaped (UI text).
 glyph_quad :: proc(list: ^[dynamic]Vertex, cp: rune, style: int, x, y: f32, fg: [4]u8) {
-	f := face_for(cp, style)
-	if f < 0 do f = 0
+	f := BOX_FACE if is_box(cp) else max(face_for(cp, style), 0)
 	glyph_at(
 		list,
-		get_glyph(f, kf_glyph_index(fonts.faces[f], u32(cp))),
+		get_glyph(f, glyph_index(f, u32(cp))),
 		x,
 		y + f32(fonts.ascent),
 		fg,
@@ -902,23 +931,18 @@ draw_snap :: proc(t: ^Term, s: ^Snap, r: Rect, o: Draw_Opts) {
 		for x < n {
 			if !paint[x].draw {x += 1; continue}
 			buf: [4]u8
-			first, _ := utf8_first(snap_text(s, line[x].ch, &buf))
-			face := face_for(first, paint[x].style)
-			if face < 0 do face = 0
+			face := cell_face(s, line[x], paint[x].style)
 			start := x
 			clear(&cps)
 			clear(&cmap)
 			needs_shape := line[x].ch >= CLUSTER_BASE
 			for x < n && paint[x].draw && len(cps) < 512 {
-				fr, _ := utf8_first(snap_text(s, line[x].ch, &buf))
-				f := face_for(fr, paint[x].style)
-				if f < 0 do f = 0
-				if f != face do break
+				if cell_face(s, line[x], paint[x].style) != face do break
 				for rr in snap_text(s, line[x].ch, &buf) {
 					append(&cps, u32(rr))
 					append(&cmap, u16(x - start))
 					// Ligatures live among symbols; complex scripts need shaping. Plain alnum/CJK runs skip HarfBuzz.
-					if cfg.ligatures && ((rr < 0x80 && strings.contains_rune(LIGATURE_CHARS, rr)) || (rr >= 0x80 && line[x].wide == 0)) do needs_shape = true
+					if cfg.ligatures && face != BOX_FACE && ((rr < 0x80 && strings.contains_rune(LIGATURE_CHARS, rr)) || (rr >= 0x80 && line[x].wide == 0)) do needs_shape = true
 				}
 				if line[x].ch >= CLUSTER_BASE do needs_shape = true
 				x += 2 if line[x].wide == 1 else 1
@@ -930,7 +954,7 @@ draw_snap :: proc(t: ^Term, s: ^Snap, r: Rect, o: Draw_Opts) {
 					glyph_at(
 						&ren.fg,
 						g,
-						f32(r.x + cx * cw) + sg.x + (narrow_shift(g) if line[cx].wide == 1 else 0),
+						f32(r.x + cx * cw) + sg.x + (narrow_shift(g) if line[cx].wide == 1 && !halfwidth_kana(s, line[cx].ch) else 0),
 						baseline - sg.y,
 						rgba(paint[cx].fg),
 					)
@@ -938,7 +962,7 @@ draw_snap :: proc(t: ^Term, s: ^Snap, r: Rect, o: Draw_Opts) {
 			} else {
 				for cp, k in cps {
 					cx := start + int(cmap[k])
-					g := get_glyph(face, kf_glyph_index(fonts.faces[face], cp))
+					g := get_glyph(face, glyph_index(face, cp))
 					glyph_at(
 						&ren.fg,
 						g,
@@ -975,7 +999,10 @@ draw_snap :: proc(t: ^Term, s: ^Snap, r: Rect, o: Draw_Opts) {
 	if o.preedit != "" && o.focused && s.cursor_here {
 		px := f32(r.x + s.cx * cw)
 		py := f32(r.y + s.cy * ch)
-		draw_text(&ren.ov, px, py, o.preedit, s.fg, mix(s.bg, s.fg, 0.15), true)
+		fg := cfg.preedit_fg if cfg.preedit_fg != NO_COLOR else s.fg
+		bg := cfg.preedit_bg if cfg.preedit_bg != NO_COLOR else mix(s.bg, s.fg, 0.15)
+		w := draw_text(&ren.ov, px, py, o.preedit, fg, bg)
+		if cfg.preedit_ul != .None do for x := f32(0); x < w; x += f32(cw) do draw_underline(&ren.ov, px + x, py, f32(cw), cfg.preedit_ul, rgba(fg))
 	}
 	flush(&ren.bg, fonts.atlas)
 	if len(t.gfx.placements) > 0 || len(phs) > 0 { 	// racy peek is fine: only skips taking the lock
@@ -993,6 +1020,13 @@ draw_snap :: proc(t: ^Term, s: ^Snap, r: Rect, o: Draw_Opts) {
 		sync.mutex_unlock(&t.mu)
 	} else do flush(&ren.fg, fonts.atlas)
 	flush(&ren.ov, fonts.atlas)
+}
+
+// With its sound mark in one cluster (mode 2027) it fills two cells by itself.
+halfwidth_kana :: proc(s: ^Snap, ch: rune) -> bool {
+	if ch < CLUSTER_BASE do return false
+	first, _ := utf8_first(s.clusters[ch])
+	return first >= 0xFF61 && first < 0xFFA0
 }
 
 // Centers a one-cell glyph in two cells (ambiguous-width = wide with a Western font).
@@ -1059,7 +1093,6 @@ draw_text :: proc(
 	x, y: f32,
 	s: string,
 	fg, bg: u32,
-	underline := false,
 	alpha: u8 = 255,
 ) -> f32 {
 	cx := x
@@ -1075,7 +1108,6 @@ draw_text :: proc(
 		w := rune_width(ch)
 		if w == 0 do continue
 		glyph_quad(list, ch, 0, cx, y, rgba(fg, alpha))
-		if underline do quad(list, cx, y + f32(fonts.cell_h) - 2, cx + f32(fonts.cell_w * w), y + f32(fonts.cell_h) - 1, rgba(fg, alpha))
 		cx += f32(fonts.cell_w * w)
 	}
 	return cx - x

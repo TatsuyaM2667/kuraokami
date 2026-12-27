@@ -44,6 +44,8 @@ Config :: struct {
 	visual_bell:        bool,
 	custom_shader:      string,
 	shader_animation:   bool,
+	preedit_fg, preedit_bg: u32, // text being composed in the input method; NO_COLOR = from the pane's colors
+	preedit_ul:         Underline_Style,
 	inactive_dim:       f32, // how far the panes without focus fade into the background, 0 = not at all
 	ambiguous_wide:     bool,
 	dock_position:      string, // bottom | top | left | right
@@ -125,6 +127,9 @@ config_defaults :: proc() {
 		cursor             = 0xcdd6f4,
 		selection_bg       = 0x89b4fa,
 		selection_fg       = 0x060913,
+		preedit_fg         = NO_COLOR,
+		preedit_bg         = NO_COLOR,
+		preedit_ul         = .Single,
 		opacity_cells      = true,
 		cursor_style       = 6,
 		palette            = DEFAULT_PALETTE,
@@ -268,6 +273,16 @@ config_apply_text :: proc(text: string, errs: ^[dynamic]string, allow_theme := t
 		case "selection-foreground":
 			if v == "none" do cfg.selection_fg = NO_COLOR
 			else do bad = !set_col(&cfg.selection_fg, v)
+		case "preedit-foreground":
+			if v == "none" do cfg.preedit_fg = NO_COLOR
+			else do bad = !set_col(&cfg.preedit_fg, v)
+		case "preedit-background":
+			if v == "none" do cfg.preedit_bg = NO_COLOR
+			else do bad = !set_col(&cfg.preedit_bg, v)
+		case "preedit-underline":
+			NAMES := [Underline_Style]string{.None = "none", .Single = "single", .Double = "double", .Curly = "curly", .Dotted = "dotted", .Dashed = "dashed"}
+			bad = true
+			for name, ul in NAMES do if name == v do cfg.preedit_ul, bad = ul, false
 		case "background-opacity-cells":
 			cfg.opacity_cells = parse_bool(v)
 		case "background-opacity":

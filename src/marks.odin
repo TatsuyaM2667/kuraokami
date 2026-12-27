@@ -321,6 +321,7 @@ draw_pane_extras :: proc(n: ^Node, focus: bool) {
 			quad(&ren.ov, x1 - 2, y0, x1, y1, c)
 		}
 	}
+	draw_size_label(n, cols, rows)
 	flush(&ren.ov, fonts.atlas)
 }
 

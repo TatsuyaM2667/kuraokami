@@ -29,6 +29,7 @@ Node :: struct {
 	cur_prev:       [2]f32, // previous target (for shaders)
 	cur_change:     f64,
 	anim_init:      bool,
+	sized:          f64, // when its size was last changed on purpose (size_label.odin)
 	splash:         f64, // when the agent launch animation started (0: none)
 	splash_kind:    Agent_Kind,
 	scroll_time:    f64, // last time the view moved through the scrollback (scrollbar)
@@ -70,6 +71,8 @@ App :: struct {
 	wake_type:                                          u32,
 	redraw:                                             bool,
 	suppress_until:                                     u64, // event timestamp (ns): drop the TEXT_INPUT produced by a key we already handled
+	sizing:                                             bool, // layout() runs because the user changes a size
+	sized:                                              f64, // when that last changed a pane
 	preedit_end:                                        u64, // when the IME composition last ended (ns)
 	tabbar_h:                                           int,
 	running:                                            bool,
@@ -575,6 +578,7 @@ layout_node :: proc(n: ^Node, r: Rect) {
 			if app.sel.term == t do app.sel = {}
 			if app.hints.term == t do hints_close() // its positions are gone
 			n.scroll_vis = 0
+			if app.sizing do n.sized, app.sized = app.now, app.now
 		}
 		sync.mutex_lock(&t.mu)
 		report := size_report(t) if t.size_notify && t.size_told != size_now(t) else ""
@@ -593,8 +597,10 @@ layout_node :: proc(n: ^Node, r: Rect) {
 	}
 }
 
-layout :: proc() {
+layout :: proc(sizing := false) {
 	if len(app.tabs) == 0 do return
+	app.sizing = sizing
+	defer app.sizing = false
 	w, h: c.int
 	_ = sdl.GetWindowSizeInPixels(app.window, &w, &h)
 	app.tabbar_h = fonts.cell_h + 14 if tabbar_visible() else 0
@@ -927,7 +933,6 @@ draw_overlay_ui :: proc(w, h: int) {
 				msg,
 				cfg.bg,
 				cfg.fg,
-				false,
 				a,
 			)
 		}
@@ -1182,7 +1187,7 @@ resize_split :: proc(vertical: bool, delta: f32) {
 	if tab := current_tab().under; n == nil && tab != nil {float_resize(tab, vertical, delta); return}
 	if n == nil {dock_resize(vertical, delta); return}
 	n.ratio = clamp(n.ratio + delta, 0.1, 0.9)
-	layout()
+	layout(true)
 }
 
 equalize :: proc(n: ^Node) {
@@ -1404,6 +1409,8 @@ SAMPLE_BLUR :: "# background-blur = true       # Wayland: GNOME 51, KDE Plasma\n
 @(private = "file")
 SAMPLE_2 :: `# inactive-pane-dim = 0.3     # 0 - 0.9: panes without focus
 # ambiguous-width = wide      # two cells for characters like ○ and ※
+# preedit-underline = curly   # text being composed in the input method: none single double curly dotted dashed
+# preedit-background = #313244 # and preedit-foreground
 # dock-position = right        # bottom top left right: pane that stays in every tab (action toggle_dock)
 # follow-container = true      # splits of a pane inside a container open in the same container
 # event-command = ~/bin/on-event   # called with: cwd <pane> <dir> | close <pane> exit|closed|window
@@ -1956,7 +1963,7 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 		n := app.drag
 		if n.vertical do n.ratio = clamp(f32(px - n.rect.x) / f32(max(n.rect.w, 1)), 0.1, 0.9)
 		else do n.ratio = clamp(f32(py - n.rect.y) / f32(max(n.rect.h, 1)), 0.1, 0.9)
-		layout()
+		layout(true)
 		return
 	}
 	if e.state == {} {
@@ -2337,7 +2344,7 @@ main :: proc() {
 		if sms := season_tick(); sms >= 0 do timeout = sms if timeout < 0 else min(timeout, sms)
 		// Running agents: re-check once a second (working -> idle needs time to pass). No agents, no wakeups.
 		if ams := agent_tick(); ams >= 0 do timeout = ams if timeout < 0 else min(timeout, ams)
-		for ms in ([?]i32{scrollbar_tick(), progress_tick(), event_tick(), activation_tick()}) do if ms >= 0 do timeout = ms if timeout < 0 else min(timeout, ms)
+		for ms in ([?]i32{size_label_tick(), scrollbar_tick(), progress_tick(), event_tick(), activation_tick()}) do if ms >= 0 do timeout = ms if timeout < 0 else min(timeout, ms)
 		got := sdl.WaitEvent(&ev) if timeout < 0 else sdl.WaitEventTimeout(&ev, timeout)
 		app.now = now_s()
 		if got {
@@ -2370,7 +2377,7 @@ handle_event :: proc(ev: ^sdl.Event) {
 		session_save()
 		app.running = false
 	case .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_RESIZED:
-		layout()
+		layout(app.now - app.start_time > 1) // at the start it is the window finding its place
 	case .WINDOW_DISPLAY_SCALE_CHANGED:
 		app.density = max(sdl.GetWindowPixelDensity(app.window), 1)
 		set_font_size(app.font_pt)
