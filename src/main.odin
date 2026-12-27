@@ -2344,7 +2344,7 @@ main :: proc() {
 		if sms := season_tick(); sms >= 0 do timeout = sms if timeout < 0 else min(timeout, sms)
 		// Running agents: re-check once a second (working -> idle needs time to pass). No agents, no wakeups.
 		if ams := agent_tick(); ams >= 0 do timeout = ams if timeout < 0 else min(timeout, ams)
-		for ms in ([?]i32{size_label_tick(), scrollbar_tick(), progress_tick(), event_tick(), activation_tick()}) do if ms >= 0 do timeout = ms if timeout < 0 else min(timeout, ms)
+		for ms in ([?]i32{brain_tick(), size_label_tick(), scrollbar_tick(), progress_tick(), event_tick(), activation_tick()}) do if ms >= 0 do timeout = ms if timeout < 0 else min(timeout, ms)
 		got := sdl.WaitEvent(&ev) if timeout < 0 else sdl.WaitEventTimeout(&ev, timeout)
 		app.now = now_s()
 		if got {

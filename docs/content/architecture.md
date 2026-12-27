@@ -226,6 +226,7 @@ UI:      イベントを受ける → store(pending, false) → … → lock(mu)
 | `tab_group.odin` | タブグループと、タブバーの割り付け |
 | `fold.odin` | コマンドの出力の折りたたみ（画面の行と記録の行の対応） |
 | `scroll_region.odin` | 画面の一部のなめらかスクロール（OSC 2254） |
+| `brain.odin` | 作業中に右パネルで回る脳（形の計算、信号、投影と描画） |
 | `box_glyph.odin` | 罫線・ブロック・点字の描画 |
 | `size_label.odin` | 大きさを変えている間の桁数と行数の表示 |
 | `activation.odin` / `activation_linux.odin` | フォーカスの受け渡し（OSC 5524）の判定 / Wayland との通信 |

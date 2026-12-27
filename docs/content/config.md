@@ -144,6 +144,7 @@ keybind = ctrl+shift+t=new_tab
 | `agent-splash-name` | （空 = `$USER`） | 起動アニメーションのあいさつに出す名前 |
 | `agent-splash-font` | `Noto Serif, DejaVu Serif, serif` | 起動アニメーションの大きな文字のフォント |
 | `agent-panel` | `true` | フォーカス中の Claude Code・Codex・Gemini CLI・opencode・Antigravity の情報を右に出すパネル |
+| `agent-brain` | `true` | エージェントの作業中に、右パネルで回る 3D の脳。色はモデルの提供元で変わる（[AI エージェント](#/agents)） |
 
 ## キーバインド
 

@@ -75,11 +75,27 @@ Claude Code・Codex・opencode・Antigravity がペインで起動すると、�
 | コマンド | よく使うスラッシュコマンドの一覧。クリックすると入力欄に入る |
 | 履歴 | このフォルダの過去のセッション（最初の発言、時刻、モデル）。クリックすると `/resume <id>` が入力欄に入る |
 
+エージェントが作業している間は、パネルの下に**回る 3D の脳**が出て、ニューロンの回路を信号が走ります。止まる（待機・入力待ち・終了）と消えて、パネルは元の広さに戻ります。色はモデルの提供元で変わります。
+
+| 提供元 | 色 |
+|---|---|
+| Anthropic | オレンジ |
+| OpenAI | 紫 |
+| Google | 青（信号は青・緑・黄・赤） |
+| xAI / DeepSeek / Qwen | 銀 / 水色 / 赤紫 |
+| Mistral / Moonshot / Zhipu / MiniMax | 黄 / 青緑 / 緑 / ピンク |
+
+opencode や Antigravity のように複数の会社のモデルを使えるものは、使っているモデルの名前で決めます。わからないときは、エージェントごとの色です。
+
+> [!NOTE]
+> 脳が出ている間は毎秒 30 回描き直します。ウィンドウがフォーカスを失うと、パネルの更新（毎秒 4 回）に合わせてゆっくり動くだけになります。パネルが低くて数字が隠れてしまうときと、`animation = false` のときは出ません。
+
 ```ini title="設定"
 agent-splash = true                # 起動アニメーション（Claude Code・Codex・opencode・Antigravity）
 agent-splash-name =                # あいさつの名前（空なら $USER）
 agent-splash-font = Noto Serif, DejaVu Serif, serif
 agent-panel = true                 # 右パネル（Ctrl+Shift+G でサイドバーと一緒に隠れる）
+agent-brain = true                 # 作業中に右パネルで回る脳
 ```
 
 パネルの中身が画面の高さに収まらないときは、**マウスホイールでスクロール**できます（ページの切り替えボタンは固定）。右端の細い棒が今の位置です。タスクはモデルと Effort のすぐ下に出ます。

@@ -21,6 +21,7 @@
 | 起動時のフェードイン | 0.35 秒 | `animation` |
 | fastfetch ロゴの GIF / 動画 | 既定 30 秒 | `fetch-logo-animate-seconds` |
 | 季節の ASCII アニメーション（雪・桜・ホタル・紅葉） | 既定 30 秒 | `season-effect` |
+| 右パネルの回る脳 | エージェントの作業中 | `agent-brain` |
 | カスタムシェーダー | 常時（フォーカス中のみ） | `custom-shader-animation` |
 
 ```ini title="すべて止めたいとき"

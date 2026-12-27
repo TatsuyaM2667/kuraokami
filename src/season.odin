@@ -85,6 +85,14 @@ season_tick :: proc() -> i32 {
 	return SEASON_STEP_MS
 }
 
+// Repeatable pseudo-random number, 0 ..< 1.
+hash01 :: proc(a, b: int) -> f32 {
+	h := (u32(a) * 0x9e3779b1) ~ (u32(b) * 0x85ebca77)
+	h = (h ~ (h >> 15)) * 0x2c1b3c6d
+	h = (h ~ (h >> 12)) * 0x297a2d39
+	return f32((h ~ (h >> 15)) & 0xffff) / 65536
+}
+
 Flake :: struct {
 	x, y:  int,
 	ch:    rune,
@@ -94,12 +102,7 @@ Flake :: struct {
 
 // Particle i at `s` seconds in a cols x rows grid. ok is false while it is still above the screen.
 season_flake :: proc(kind: Season, st: Season_Style, i: int, s: f64, cols, rows: int) -> (f: Flake, ok: bool) {
-	hash :: proc(a, b: int) -> f32 {
-		h := (u32(a) * 0x9e3779b1) ~ (u32(b) * 0x85ebca77)
-		h = (h ~ (h >> 15)) * 0x2c1b3c6d
-		h = (h ~ (h >> 12)) * 0x297a2d39
-		return f32((h ~ (h >> 15)) & 0xffff) / 65536
-	}
+	hash :: hash01
 	near := hash(i, 1) // 0 far, 1 near: near ones are faster and brighter
 	speed := f64(st.speed * (1 + near))
 	path := s * speed - f64(hash(i, 2)) * f64(rows)
