@@ -414,7 +414,6 @@ Claude_Panel :: struct {
 	scroll:         f32, // pixels scrolled below the page switcher
 	max_scroll:     f32,
 	view_top:       f32,
-	view_bottom:    f32, // the brain is below
 	status:         Claude_Status, // from `kuraokami claude-status`
 	status_at:      time.Time, // when it was saved
 	status_on:      bool, // that command is registered in Claude Code's settings
@@ -947,6 +946,17 @@ draw_agent_panel :: proc(w, h: int) {
 	draw_ui_text(list, tx + cw, y, ui_truncate(folder, x1 - tx - cw), dim)
 	y += uh + 12
 
+	// While the agent works its brain turns here and pushes the rest down.
+	if brain_h := brain_height(pw, f32(h) - y - uh - 20); brain_h > 0 {
+		full := pw * 0.68
+		flush(list, fonts.atlas)
+		scissor(int(X0), int(y), int(pw), int(brain_h))
+		draw_brain(list, {X0 + pw / 2, y + full * 0.47}, full * 0.44, brain.shown, brain_style(cp.kind, cp.provider, cp.model), cfg.agent_brain)
+		flush(list, fonts.atlas)
+		scissor(0, 0, w, h)
+		y += brain_h
+	}
+
 	// Page switcher.
 	pages := [3]string{"概要", "コマンド", "履歴"}
 	segw := (x1 - x0) / 3
@@ -964,10 +974,8 @@ draw_agent_panel :: proc(w, h: int) {
 	// Below the page switcher the panel scrolls (mouse wheel); clip it to that area.
 	view_top := y
 	cp.view_top = view_top
-	brain_h := brain_height(pw, f32(h) - view_top)
-	cp.view_bottom = f32(h) - brain_h
 	flush(list, fonts.atlas)
-	scissor(int(X0), int(view_top), int(pw), max(0, int(cp.view_bottom - view_top)))
+	scissor(int(X0), int(view_top), int(pw), max(0, h - int(view_top)))
 	y -= cp.scroll
 
 	switch cp.page {
@@ -1176,7 +1184,7 @@ draw_agent_panel :: proc(w, h: int) {
 
 	// Content height decides how far it scrolls; a thin bar shows where we are.
 	content := y + cp.scroll - view_top
-	view := cp.view_bottom - view_top
+	view := f32(h) - view_top
 	cp.max_scroll = max(0, content + 12 - view)
 	cp.scroll = min(cp.scroll, cp.max_scroll)
 	flush(list, fonts.atlas)
@@ -1185,14 +1193,6 @@ draw_agent_panel :: proc(w, h: int) {
 		th := max(view * view / (content + 12), 24)
 		ty := view_top + (view - th) * cp.scroll / cp.max_scroll
 		rounded_rect(list, X1 - 5, ty, X1 - 2, ty + th, 1.5, fade(cfg.fg, 0.3 if cp.over else 0.15))
-	}
-	if brain_h > 0 {
-		full := pw * 0.68
-		flush(list, fonts.atlas)
-		scissor(int(X0), int(cp.view_bottom), int(pw), int(brain_h))
-		draw_brain(list, {X0 + pw / 2, cp.view_bottom + full * 0.47}, full * 0.44, brain.shown, brain_style(cp.kind, cp.provider, cp.model), cfg.agent_brain)
-		flush(list, fonts.atlas)
-		scissor(0, 0, w, h)
 	}
 }
 
@@ -1225,7 +1225,7 @@ agent_panel_click :: proc(px, py: int) -> bool {
 	x, y := f32(px), f32(py)
 	for hh in cp.hits {
 		if x < hh.x0 || x >= hh.x1 || y < hh.y0 || y >= hh.y1 do continue
-		if hh.act != .Page && (y < cp.view_top || y >= cp.view_bottom) do continue // scrolled out of view
+		if hh.act != .Page && y < cp.view_top do continue // scrolled out of view
 		switch hh.act {
 		case .Page:
 			cp.page, cp.menu, cp.scroll = hh.n, 0, 0
