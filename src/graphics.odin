@@ -21,7 +21,15 @@ Image :: struct {
 	virt:    bool, // has a virtual placement (U=1): drawn where Unicode placeholder cells name it
 	vcols:   int, // cells the virtual placement covers (0: from the image size)
 	vrows:   int,
+	vsample: Sampling,
 	using anim: Animation,
+}
+
+// k=: how an image is sampled when it is scaled.
+Sampling :: enum u8 {
+	Linear,
+	Linear_Inside, // never blends with pixels outside of the source rectangle
+	Nearest,
 }
 
 Placement :: struct {
@@ -34,6 +42,18 @@ Placement :: struct {
 	parent:     u32, // relative placement: abs_row and col count from this image's placement (0: absolute)
 	parent_pid: u32,
 	region:     int, // moves with this scroll region (0: none)
+	src:        [4]int, // x, y, w, h of the part shown, in pixels of the image; w or h 0: up to its edge
+	off:        [2]f32, // from the cell's corner, in cells
+	fill:       [2]f32, // how much of cols x rows the picture covers: it keeps its size or shape unless both are given
+	sample:     Sampling,
+}
+
+// The part of a w x h image that src names. ok is false when nothing of it is inside.
+source_rect :: proc(w, h: int, src: [4]int) -> (r: [4]int, ok: bool) {
+	r.x, r.y = clamp(src.x, 0, w), clamp(src.y, 0, h)
+	r[2] = min(src[2] if src[2] > 0 else w, w - r.x)
+	r[3] = min(src[3] if src[3] > 0 else h, h - r.y)
+	return r, r[2] > 0 && r[3] > 0
 }
 
 Kitty_Ctrl :: struct {
@@ -46,7 +66,7 @@ Kitty_Ctrl :: struct {
 	X, H, V:    int,
 	c, r:       int,
 	m, q:       int,
-	C:          int,
+	k, C:       int,
 	z:          i32,
 	S, O:       int,
 	U:          int,
@@ -157,6 +177,8 @@ parse_kitty_ctrl :: proc(s: string, k: ^Kitty_Ctrl) {
 			k.m = n
 		case 'q':
 			k.q = n
+		case 'k':
+			k.k = n
 		case 'C':
 			k.C = n
 		case 'z':
@@ -282,8 +304,9 @@ kitty_load :: proc(t: ^Term, k: ^Kitty_Ctrl, b64: []u8) -> (pixels: []u8, w, h: 
 	switch k.f {
 	case 100:
 		img, err := png.load_from_bytes(data, {.alpha_add_if_missing})
+		defer png.destroy(img) // a broken one comes back half done, along with the error
+		// shortcut: core:image/png loses 160 bytes when it returns an error without the image; report it upstream.
 		if err != nil do return nil, 0, 0, "EBADPNG:decode failed"
-		defer png.destroy(img)
 		src := image_bytes(img)
 		n := img.width * img.height
 		if img.channels != 4 || len(src) < n * 4 * (img.depth / 8) do return nil, 0, 0, "EBADPNG:format"
@@ -336,22 +359,28 @@ MAX_PLACE_CELLS :: 1000
 
 kitty_place :: proc(t: ^Term, k: ^Kitty_Ctrl, img: ^Image) -> string {
 	g := &t.gfx
+	sample := Sampling(k.k) if k.k >= 0 && k.k < len(Sampling) else .Linear
 	if k.U == 1 {
 		if k.P != 0 do return "EINVAL:a virtual placement cannot be relative"
 		// Virtual placement: nothing at the cursor, the cursor does not move.
 		img.virt, img.vcols, img.vrows = true, clamp(k.c, 0, MAX_PLACE_CELLS), clamp(k.r, 0, MAX_PLACE_CELLS)
+		img.vsample = sample
 		return ""
 	}
 	cols, rows := clamp(k.c, 0, MAX_PLACE_CELLS), clamp(k.r, 0, MAX_PLACE_CELLS)
 	cw, ch := max(t.cell_w, 1), max(t.cell_h, 1)
-	if cols == 0 && rows == 0 {
-		cols = (img.w + cw - 1) / cw
-		rows = (img.h + ch - 1) / ch
-	} else if cols == 0 {
-		cols = max(1, (rows * ch * img.w / max(img.h, 1) + cw - 1) / cw)
-	} else if rows == 0 {
-		rows = max(1, (cols * cw * img.h / max(img.w, 1) + ch - 1) / ch)
+	src := [4]int{k.x, k.y, k.w, k.h}
+	part, some := source_rect(img.w, img.h, src)
+	if !some do return "EINVAL:nothing of the image in the source rectangle"
+	off := [2]int{clamp(k.X, 0, cw - 1), clamp(int(k.Y), 0, ch - 1)}
+	w, h := part[2], part[3] // the size on the screen, in pixels
+	switch {
+	case cols > 0 && rows > 0: w, h = cols * cw, rows * ch
+	case cols > 0: w, h = cols * cw, max(cols * cw * h / w, 1)
+	case rows > 0: w, h = max(rows * ch * w / h, 1), rows * ch
 	}
+	if cols == 0 do cols = (w + (off.x if rows == 0 else 0) + cw - 1) / cw
+	if rows == 0 do rows = (h + (off.y if k.c == 0 else 0) + ch - 1) / ch
 	cols, rows = clamp(cols, 1, MAX_PLACE_CELLS), clamp(rows, 1, MAX_PLACE_CELLS)
 	p := Placement {
 		img     = img.id,
@@ -361,6 +390,10 @@ kitty_place :: proc(t: ^Term, k: ^Kitty_Ctrl, img: ^Image) -> string {
 		cols    = cols,
 		rows    = rows,
 		z       = k.z,
+		src     = src,
+		off     = {f32(off.x) / f32(cw), f32(off.y) / f32(ch)},
+		fill    = {f32(w) / f32(cols * cw), f32(h) / f32(rows * ch)},
+		sample  = sample,
 	}
 	if k.P != 0 do if e := place_relate(g, k, &p); e != "" do return e
 	replaced := false
@@ -386,7 +419,8 @@ kitty_execute :: proc(t: ^Term, k: ^Kitty_Ctrl, payload: []u8) {
 	g := &t.gfx
 	switch k.a {
 	case 'q':
-		_, _, _, err := kitty_load(t, k, payload)
+		px, _, _, err := kitty_load(t, k, payload)
+		delete(px)
 		kitty_reply(t, k, "OK" if err == "" else err)
 	case 't', 'T':
 		px, w, h, err := kitty_load(t, k, payload)

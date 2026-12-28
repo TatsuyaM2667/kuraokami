@@ -8,6 +8,26 @@ import "core:sys/darwin"
 import "core:sys/posix"
 import sdl "vendor:sdl3"
 
+foreign import libsystem "system:System"
+
+@(default_calling_convention = "c")
+foreign libsystem {
+	gethostuuid :: proc(id: ^[16]u8, timeout: ^posix.timespec) -> libc.int ---
+}
+
+// The hardware UUID, as IOPlatformUUID writes it.
+darwin_uuid :: proc() -> string {
+	u: [16]u8
+	wait := posix.timespec{tv_sec = 1}
+	if gethostuuid(&u, &wait) != 0 do return ""
+	b := strings.builder_make(context.temp_allocator)
+	for x, i in u {
+		if i == 4 || i == 6 || i == 8 || i == 10 do strings.write_byte(&b, '-')
+		fmt.sbprintf(&b, "%02X", x)
+	}
+	return strings.to_string(b)
+}
+
 darwin_cwd :: proc(pid: i32) -> string {
 	info: darwin.proc_vnodepathinfo
 	if darwin.proc_pidinfo(posix.pid_t(pid), .VNODEPATHINFO, 0, &info, size_of(info)) != size_of(info) do return ""

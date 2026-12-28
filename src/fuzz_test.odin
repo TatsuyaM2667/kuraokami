@@ -65,12 +65,12 @@ fuzz_token :: proc(b: ^strings.Builder) {
 	case 9: // ESC sequences
 		strings.write_string(b, fuzz_pick({"\x1b7", "\x1b8", "\x1bD", "\x1bE", "\x1bM", "\x1bc", "\x1b#8", "\x1b(0", "\x1b(B", "\x1bH", "\x1b=", "\x1b>", "\x1b", "\x1b\\"}))
 	case 10: // modes that change how text is stored
-		strings.write_string(b, fuzz_pick({"\x1b[?1049h", "\x1b[?1049l", "\x1b[?47h", "\x1b[?1047l", "\x1b[4h", "\x1b[4l", "\x1b[?7l", "\x1b[?7h", "\x1b[?6h", "\x1b[?6l", "\x1b[?69h", "\x1b[?2026h", "\x1b[?2026l", "\x1b[?2027h", "\x1b[?2027l", "\x1b[?1h", "\x1b[?25l"}))
+		strings.write_string(b, fuzz_pick({"\x1b[?1049h", "\x1b[?1049l", "\x1b[?47h", "\x1b[?1047l", "\x1b[4h", "\x1b[4l", "\x1b[?7l", "\x1b[?7h", "\x1b[?6h", "\x1b[?6l", "\x1b[?69h", "\x1b[?2026h", "\x1b[?2026l", "\x1b[?2027h", "\x1b[?2027l", "\x1b[?737769l", "\x1b[?7;25;737769s", "\x1b[?7;25;737769r", "\x1b[?1h", "\x1b[?25l"}))
 	case 11: // scroll regions and margins
 		fmt.sbprintf(b, "\x1b[%d;%dr", rand.int_max(50) - 5, rand.int_max(50) - 5)
 		if rand.int_max(2) == 0 do fmt.sbprintf(b, "\x1b[%d;%ds", rand.int_max(150), rand.int_max(150))
 	case 12: // OSC
-		strings.write_string(b, fuzz_pick({"\x1b]0;", "\x1b]2;", "\x1b]8;;", "\x1b]8;id=x;", "\x1b]4;", "\x1b]10;", "\x1b]11;?", "\x1b]52;c;", "\x1b]7;file://", "\x1b]133;", "\x1b]7700;", "\x1b]1337;", "\x1b]9;", "\x1b]9;4;", "\x1b]777;notify;", "\x1b]99;", "\x1b]99;i=1:d=0:p=buttons;", "\x1b]3008;start=", "\x1b]3008;end=", "\x1b]5522;type=write", "\x1b]5522;type=wdata:mime=QQ==;", "\x1b]5522;type=walias:mime=QQ==;", "\x1b]5522;type=read;", "\x1b]22;>wait,", "\x1b]22;<", "\x1b]22;?__current__,", "\x1b]22;=", "\x1b]2254;a=r;", "\x1b]5524;i=a", "\x1b]5524;i=a:p=", "\x1b]5524;"}))
+		strings.write_string(b, fuzz_pick({"\x1b]0;", "\x1b]2;", "\x1b]8;;", "\x1b]8;id=x;", "\x1b]4;", "\x1b]10;", "\x1b]11;?", "\x1b]52;c;", "\x1b]7;file://", "\x1b]133;", "\x1b]7700;", "\x1b]1337;", "\x1b]9;", "\x1b]9;4;", "\x1b]777;notify;", "\x1b]99;", "\x1b]99;i=1:d=0:p=buttons;", "\x1b]3008;start=", "\x1b]3008;end=", "\x1b]5522;type=write", "\x1b]5522;type=wdata:mime=QQ==;", "\x1b]5522;type=walias:mime=QQ==;", "\x1b]5522;type=read;", "\x1b]22;>wait,", "\x1b]22;<", "\x1b]22;?__current__,", "\x1b]22;=", "\x1b]2254;a=r;", "\x1b]5524;i=a", "\x1b]5524;i=a:p=", "\x1b]5524;", "\x1b]72;t=a:i=1;", "\x1b]72;t=o:x=1;", "\x1b]72;t=o:o=3;", "\x1b]72;t=p:x=0:m=1;", "\x1b]72;t=p:x=-1:y=32:X=1:Y=1;", "\x1b]72;t=k:x=1:X=2;", "\x1b]72;t=P:x=-1;", "\x1b]72;t=r:x=1:y=1;", "\x1b]72;t=E:y=9;", "\x1b]72;m=0;"}))
 		strings.write_string(b, fuzz_pick({"", "title", "http://x/", "A;", "B", "D;1", "1;rgb:ff/00/00", "?", "aGVsbG8=", "working", "\x07", "x\x1b"}))
 		strings.write_string(b, fuzz_pick({"\x07", "\x1b\\", "", "\x9c"}))
 	case 13: // kitty graphics, inline (no files: t=d only)

@@ -18,7 +18,7 @@ else
 fi
 
 mkdir -p lib
-if [ ! -f lib/kb_text_shape.a ] || [ third_party/kbts/src/kb_text_shape.h -nt lib/kb_text_shape.a ]; then
+if [ ! -f lib/kb_text_shape.a ] || [ -n "$(find third_party/kbts/src -type f -newer lib/kb_text_shape.a)" ]; then
 	echo "compiling third_party/kbts (kb_text_shape)"
 	# -g0: zig cc emits debug info by default (+600 KB in the final binary)
 	# zig cc wants gcc's or clang's crtbegin.o even to compile one file, and stops where it finds none.
@@ -60,5 +60,5 @@ if [ "$MODE" = debug ]; then OPT="-debug -o:none"; else OPT="-o:speed -source-co
 [ "$OS" = Darwin ] && LDIRS="$LDIRS -Wl,-dead_strip"
 # Cap zlib/PNG output so a compressed image from the PTY cannot inflate into gigabytes.
 odin build src -out:kuraokami $OPT -define:COMPRESS_OUTPUT_ALLOCATE_MAX=268435456 \
-	-extra-linker-flags:"-L$(pwd)/lib $LDIRS"
+	-extra-linker-flags:"-Llib $LDIRS"
 echo "built ./kuraokami ($(du -h kuraokami | cut -f1))"

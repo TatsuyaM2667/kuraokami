@@ -26,6 +26,7 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCAT
 | `src/render.odin` | フォントアトラス、シェーピング、OpenGL 描画 | [GPU 描画](#/rendering)、[フォント](#/fonts) |
 | `src/graphics.odin` | Kitty graphics、Sixel | [Kitty graphics と Sixel](#/graphics-protocol) |
 | `src/keys.odin` | キーバインド、Kitty キーボードプロトコル | [キーボード・IME](#/input) |
+| `src/dnd.odin` `drag_linux.odin` | ドラッグ＆ドロップ（OSC 72）、外へのドラッグ（Wayland） | [シーケンス](#/sequences) |
 | `src/agent.odin` | AI エージェントの検出、サイドバー、`ctl` | [AI エージェント](#/agents) |
 | `src/agent_data.odin` `claude_panel.odin` | 右パネルのデータと描画、起動アニメーション | [AI エージェント](#/agents) |
 | `src/marks.odin` | コマンドの成否の印、スクロールバー、出力の選択 | [シェル統合](#/shell) |
@@ -38,7 +39,7 @@ odin test src -extra-linker-flags:"-L$(pwd)/lib" -define:COMPRESS_OUTPUT_ALLOCAT
 | `src/config.odin` | 設定パーサ、テーマ | [設定リファレンス](#/config) |
 | `src/width.odin` | 文字幅の表 | [Unicode と文字幅](#/unicode) |
 | `src/platform_*.odin` `font_find_*.odin` | PTY、ソケット、フォント探し（OS ごと） | [インストール](#/install) |
-| `src/term_test.odin` `features_test.odin` `fuzz_test.odin` | テスト、ファジング | |
+| `src/*_test.odin` | テスト、ファジング（`fuzz_test.odin`） | |
 
 ## 変更の作法
 

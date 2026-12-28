@@ -16,6 +16,7 @@ Activation :: struct {
 	keyboard, pointer:             rawptr,
 	manager_name, seat_name:       u32,
 	capabilities, serial:          u32,
+	press:                         u32, // serial of the left button while it is down, for drag_linux.odin
 	asked:                         rawptr, // the xdg_activation_token_v1 that has not answered
 	token:                         [1024]u8,
 	length:                        int,
@@ -40,7 +41,7 @@ on_global :: proc "c" (data, registry: rawptr, name: u32, iface: cstring, versio
 	}
 }
 @(private = "file")
-on_capabilities :: proc "c" (data, seat: rawptr, caps: u32) {act.capabilities |= caps}
+on_capabilities :: proc "c" (data, seat: rawptr, caps: u32) {act.capabilities = caps}
 @(private = "file")
 on_keymap :: proc "c" (data, keyboard: rawptr, format: u32, fd: i32, size: u32) {posix.close(posix.FD(fd))}
 @(private = "file")
@@ -56,7 +57,11 @@ on_pointer_enter :: proc "c" (data, pointer: rawptr, serial: u32, surface: rawpt
 @(private = "file")
 on_motion :: proc "c" (data, pointer: rawptr, time: u32, x, y: i32) {}
 @(private = "file")
-on_button :: proc "c" (data, pointer: rawptr, serial, time, button, state: u32) {if state == 1 do act.serial = serial}
+on_button :: proc "c" (data, pointer: rawptr, serial, time, button, state: u32) {
+	if state == 1 do act.serial = serial
+	BTN_LEFT :: 0x110
+	if button == BTN_LEFT do act.press = serial if state == 1 else 0
+}
 @(private = "file")
 on_axis :: proc "c" (data, pointer: rawptr, time, axis: u32, value: i32) {}
 @(private = "file")
@@ -77,7 +82,6 @@ pointer_listener := [5]rawptr{rawptr(on_pointer_enter), rawptr(on_leave), rawptr
 @(private = "file")
 token_listener := [1]rawptr{rawptr(on_done)}
 
-@(private = "file")
 window_wayland :: proc(window: ^sdl.Window) -> (display, surface: rawptr) {
 	props := sdl.GetWindowProperties(window)
 	return sdl.GetPointerProperty(props, sdl.PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nil), sdl.GetPointerProperty(props, sdl.PROP_WINDOW_WAYLAND_SURFACE_POINTER, nil)
@@ -98,29 +102,46 @@ wayland_activation :: proc(display: rawptr) -> bool {
 	act.queue, registry = wl_globals(display, &registry_listener)
 	if registry == nil do return false
 	defer wl.wl_proxy_destroy(registry)
-	if act.manager_name == 0 do return false
-	act.manager = wl_bind(registry, act.manager_name, &manager_interface)
 	if act.seat_name != 0 do act.seat = wl_bind(registry, act.seat_name, wl.wl_seat_interface)
+	if act.manager_name != 0 do act.manager = wl_bind(registry, act.manager_name, &manager_interface)
 	return act.manager != nil
 }
 
-// Listens to the keyboard and the mouse for their serials. Asking a seat for one it lacks ends the connection.
+// The seat and the serial of the left button if it is down. The first call only starts listening.
+seat_press :: proc(display: rawptr) -> (seat: rawptr, serial: u32) {
+	wayland_activation(display)
+	listen()
+	if act.queue != nil do wl.wl_display_dispatch_queue_pending(display, act.queue)
+	devices()
+	return act.seat, act.press
+}
+
+// Listens to the keyboard and the mouse for their serials.
 @(private = "file")
 listen :: proc() {
 	if act.seat == nil || act.listening do return
 	act.listening = true
 	wl.wl_proxy_add_listener(act.seat, &seat_listener, nil)
 	if wl.wl_display_roundtrip_queue(act.display, act.queue) < 0 do return
-	new_id: [1]Wl_Argument
-	if act.capabilities & 1 != 0 {
-		act.pointer = wl.wl_proxy_marshal_array_flags(act.seat, 0, wl.wl_pointer_interface, 1, 0, &new_id[0])
-		if act.pointer != nil do wl.wl_proxy_add_listener(act.pointer, &pointer_listener, nil)
-	}
-	if act.capabilities & 2 != 0 {
-		act.keyboard = wl.wl_proxy_marshal_array_flags(act.seat, 1, wl.wl_keyboard_interface, 1, 0, &new_id[0])
-		if act.keyboard != nil do wl.wl_proxy_add_listener(act.keyboard, &keyboard_listener, nil)
-	}
+	devices()
 	wl.wl_display_roundtrip_queue(act.display, act.queue) // where the keyboard is
+}
+
+// The mouse and the keyboard come and go. Asking a seat for one it lacks ends the connection.
+@(private = "file")
+devices :: proc() {
+	if !act.listening do return
+	one :: proc(proxy: ^rawptr, bit, op: u32, i: ^Wl_Interface, listener: rawptr) {
+		has := act.capabilities & bit != 0
+		if has == (proxy^ != nil) do return
+		if !has {wl.wl_proxy_destroy(proxy^); proxy^ = nil; return}
+		new_id: [1]Wl_Argument
+		proxy^ = wl.wl_proxy_marshal_array_flags(act.seat, op, i, 1, 0, &new_id[0])
+		if proxy^ != nil do wl.wl_proxy_add_listener(proxy^, listener, nil)
+	}
+	if act.capabilities & 1 == 0 do act.press = 0
+	one(&act.pointer, 1, 0, wl.wl_pointer_interface, &pointer_listener)
+	one(&act.keyboard, 2, 1, wl.wl_keyboard_interface, &keyboard_listener)
 }
 
 // Asks for a token; token_poll has it later. Returns the error code of OSC 5524, or "".
@@ -151,6 +172,7 @@ wayland_token :: proc(display, surface: rawptr) -> bool {
 token_poll :: proc() -> (token: string, done: bool) {
 	if act.queue == nil do return
 	wl.wl_display_dispatch_queue_pending(act.display, act.queue)
+	devices()
 	if !act.done do return
 	token = strings.clone(string(act.token[:act.length]), context.temp_allocator)
 	token_drop()

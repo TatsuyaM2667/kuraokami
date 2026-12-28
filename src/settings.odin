@@ -140,7 +140,12 @@ config_text :: proc() -> (string, bool) {
 
 config_save :: proc(text: string) -> bool {
 	_ = os.make_directory_all(config_dir())
-	path := config_path()
+	return file_replace(config_path(), text)
+}
+
+// Writes a settings file in one step: never half of it, and with the permissions it had.
+file_replace :: proc(path, text: string) -> bool {
+	path := path
 	for _ in 0 ..< 8 { 	// a symlink into a dotfiles folder stays one
 		to, err := os.read_link(path, context.temp_allocator)
 		if err != nil do break

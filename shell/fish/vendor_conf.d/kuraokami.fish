@@ -7,7 +7,7 @@ end
 status is-interactive; or exit
 
 function __ko_osc7 --on-variable PWD
-    printf '\e]7;file://%s%s\a' (hostname) (string replace -a ' ' '%20' -- $PWD)
+    printf '\e]7;file://%s%s\a' $hostname (string escape --style=url -- $PWD)
 end
 function __ko_prompt --on-event fish_prompt
     set -l s $status
@@ -15,7 +15,7 @@ function __ko_prompt --on-event fish_prompt
         printf '\e]133;D;%s\a' $s
         set -e __ko_running
     end
-    printf '\e]2;%s\a\e]133;A\a' (prompt_pwd)
+    printf '\e]2;%s\a\e]133;A\a' (prompt_pwd | string replace -ra '[[:cntrl:]]' '')
 end
 function __ko_preexec --on-event fish_preexec
     set -g __ko_running 1

@@ -256,7 +256,7 @@ function buildToc() {
   const toc = $("#toc");
   if (hs.length < 2) { toc.innerHTML = ""; return; }
   toc.innerHTML = `<div class="toc-title">このページの内容</div>` + hs.map(h =>
-    `<a class="toc-link lvl${h.tagName[1]}" href="#" data-anchor="${h.id}">${h.firstChild.textContent}</a>`).join("");
+    `<a class="toc-link lvl${h.tagName[1]}" href="#" data-anchor="${h.id}">${esc([...h.childNodes].filter(n => !n.dataset?.anchor).map(n => n.textContent).join(""))}</a>`).join("");
   const links = [...toc.querySelectorAll(".toc-link")];
   const obs = new IntersectionObserver(entries => {
     for (const e of entries) if (e.isIntersecting) {
@@ -280,15 +280,16 @@ function scrollToAnchor(anchor) {
 }
 
 async function route() {
-  const raw = decodeURIComponent(location.hash.replace(/^#\/?/, ""));
-  const [id0, anchor] = raw.split(":");
-  const id = id0 || "home";
-  const page = PAGES.find(p => p.id === id);
+  let raw = location.hash.replace(/^#\/?/, "");
+  try { raw = decodeURIComponent(raw); } catch {} // a lone "%"
+  const [name, anchor] = raw.split(":");
+  const page = PAGES.find(p => p.id === name);
+  const id = page ? name : "home"; // only names from the list get into the page: anybody can write a link
   buildSidebar(id);
   document.body.classList.remove("nav-open");
   const content = $("#content");
   try {
-    const md = await load(page ? id : "home");
+    const md = await load(id);
     content.innerHTML = `<article class="${id === "home" ? "home" : "doc"}">${
       page && id !== "home" ? `<div class="crumb">${page.section}</div>` : ""}${render(md)}</article>${id !== "home" ? pager(id) : ""}
       <footer class="foot">kuraokami ドキュメント · <a href="https://github.com/TatsuyaM2667/kuraokami/blob/main/docs/content/${id}.md" target="_blank" rel="noopener">このページを GitHub で編集</a> · GPL-3.0-or-later</footer>`;

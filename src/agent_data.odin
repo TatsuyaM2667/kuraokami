@@ -520,7 +520,7 @@ models_load :: proc(kind: Agent_Kind) {
 		out: [dynamic]u8
 		defer delete(out)
 		if r, w, perr := os.pipe(); perr == nil {
-			_, err := os.process_start({command = command, stdout = w})
+			p, err := os.process_start({command = command, stdout = w})
 			os.close(w)
 			buf: [4096]u8
 			for err == nil {
@@ -529,6 +529,7 @@ models_load :: proc(kind: Agent_Kind) {
 				if n <= 0 || rerr != nil || len(out) > 16 << 20 do break
 			}
 			os.close(r)
+			if err == nil do _, _ = os.process_wait(p) // gives its handle back
 		}
 		list := parse_codex_models(out[:]) if kind == .Codex else parse_agy_models(string(out[:]))
 		l := &model_lists[kind]

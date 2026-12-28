@@ -308,6 +308,14 @@ console_close :: proc(t: ^Term) {
 // shortcut: always "ready", so the scrollback is not packed on Windows; needs overlapped pipe reads.
 pty_wait :: proc(t: ^Term, ms: i32) -> bool {return true}
 
+run_argv :: proc(path: string, args: []string) -> []string {return args}
+
+pty_exit_code :: proc(t: ^Term) -> (code: int, ended: bool) {
+	c: win.DWORD
+	ended = t.exited && bool(win.GetExitCodeProcess(t.pty.process, &c))
+	return int(c), ended
+}
+
 pty_read :: proc(t: ^Term, buf: []u8) -> int {
 	n: win.DWORD
 	if !win.ReadFile(t.pty.out_r, raw_data(buf), win.DWORD(len(buf)), &n, nil) do return -1
@@ -423,6 +431,16 @@ read_image_file :: proc(path: string) -> ([]u8, string) {
 	data, rerr := os.read_entire_file_from_path(path, context.allocator)
 	if rerr != nil do return nil, "ENOENT:cannot read file"
 	return data, ""
+}
+
+// What tells this machine from others (dnd.odin); never leaves it as it is.
+machine_id :: proc() -> string {
+	buf: [128]u16
+	size := win.DWORD(size_of(buf))
+	RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY :: 0x2, 0x10000
+	if win.RegGetValueW(win.HKEY_LOCAL_MACHINE, wide(`SOFTWARE\Microsoft\Cryptography`), wide("MachineGuid"), RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nil, &buf[0], &size) != 0 do return ""
+	s, _ := win.wstring_to_utf8(cstring16(&buf[0]), -1, context.temp_allocator)
+	return s
 }
 
 // Name in an OSC 7 URL: ours, or that of a machine whose directories mean nothing here.

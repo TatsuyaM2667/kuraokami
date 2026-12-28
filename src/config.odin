@@ -210,7 +210,13 @@ expand_home :: proc(p: string) -> string {
 
 // One argument in the shell of a pane.
 shell_quote :: proc(s: string) -> string {
-	when ODIN_OS == .Windows do return fmt.tprintf("\"%s\"", s) // cmd, PowerShell and bash; no file name has a quote in it
+	when ODIN_OS == .Windows {
+		// "..." is understood by cmd, PowerShell and bash, and no file name has a quote in it. But the last two
+		// run $(...) inside of it: such a name gets '...', which cmd takes for a part of the name.
+		if !strings.contains_any(s, "$`") do return fmt.tprintf("\"%s\"", s)
+		q, _ := strings.replace_all(s, "'", "''", context.temp_allocator)
+		return fmt.tprintf("'%s'", q)
+	}
 	else {
 		q, _ := strings.replace_all(s, "'", `'\''`, context.temp_allocator)
 		return fmt.tprintf("'%s'", q)

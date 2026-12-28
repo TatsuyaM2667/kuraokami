@@ -15,6 +15,8 @@
 | [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) | 画像の送信と配置 |
 | [Kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) | 曖昧さのないキー入力 |
 | [Mouse pointer shapes](https://sw.kovidgoyal.net/kitty/pointer-shapes/) | マウスポインタの形（OSC 22） |
+| [Drag and drop protocol](https://sw.kovidgoyal.net/kitty/dnd-protocol/) | プログラムとのドラッグ＆ドロップ（OSC 72） |
+| [foot](https://codeberg.org/dnkl/foot) | IME を切り替えるモード（737769）の出どころ |
 | [kitty: docks](https://sw.kovidgoyal.net/kitty/layouts/#docks)、[launch wrapper / watchers](https://sw.kovidgoyal.net/kitty/launch/) | ドック、コンテナの引き継ぎ、イベントの参考 |
 | [Smooth scrolling](https://github.com/kovidgoyal/kitty/blob/master/docs/smooth-scrolling-protocol.rst)、[Requesting XDG activation tokens](https://github.com/kovidgoyal/kitty/blob/master/docs/misc-protocol.rst) | 画面の一部のなめらかスクロール（OSC 2254）、フォーカスの受け渡し（OSC 5524） |
 | [XDG activation](https://wayland.app/protocols/xdg-activation-v1) | Wayland のフォーカスの受け渡し |

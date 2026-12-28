@@ -8,6 +8,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:thread"
+import "core:time"
 
 when ODIN_OS == .Darwin {
 	foreign import libc_ "system:System"
@@ -54,19 +55,21 @@ platform_init :: proc() {
 	when ODIN_OS == .Darwin do darwin_locale()
 	libc.setlocale(.ALL, "") // xkb compose / dead keys need the user's locale
 	posix.signal(.SIGCHLD, auto_cast posix.SIG_IGN) // auto-reap shells and helpers
+	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN) // a `ctl` client that is gone must not end the terminal
+}
+
+// For a child about to become another program. An ignored signal stays ignored there: SIGCHLD and SIGPIPE are
+// ours, the others may come from whatever started us (then Ctrl+Z does nothing, and `yes | head` complains).
+signals_default :: proc() {
+	for s in ([?]posix.Signal{.SIGCHLD, .SIGPIPE, .SIGHUP, .SIGINT, .SIGQUIT, .SIGTERM, .SIGTSTP, .SIGTTIN, .SIGTTOU}) do posix.signal(s, auto_cast posix.SIG_DFL)
 }
 
 pty_spawn :: proc(t: ^Term, cwd: string, argv_s: []string, env: [][2]string = nil) -> bool {
 	ws := Winsize{u16(t.rows), u16(t.cols), u16(t.cols * t.cell_w), u16(t.rows * t.cell_h)}
 	// Everything the child needs is prepared before fork (no allocation after fork).
-	argv: [64]cstring
-	n := 0
-	for part in argv_s {
-		if n >= len(argv) - 1 do break
-		argv[n] = strings.clone_to_cstring(part, context.temp_allocator)
-		n += 1
-	}
-	if n == 0 do return false
+	if len(argv_s) == 0 do return false
+	argv := make([]cstring, len(argv_s) + 1, context.temp_allocator)
+	for part, i in argv_s do argv[i] = strings.clone_to_cstring(part, context.temp_allocator)
 	cwd_c := strings.clone_to_cstring(cwd, context.temp_allocator) if cwd != "" else nil
 	env_c := make([][2]cstring, len(env), context.temp_allocator)
 	for e, i in env do env_c[i] = {strings.clone_to_cstring(e[0], context.temp_allocator), strings.clone_to_cstring(e[1], context.temp_allocator)}
@@ -74,7 +77,7 @@ pty_spawn :: proc(t: ^Term, cwd: string, argv_s: []string, env: [][2]string = ni
 	pid := forkpty(&fd, nil, nil, &ws)
 	if pid < 0 do return false
 	if pid == 0 {
-		posix.signal(.SIGCHLD, auto_cast posix.SIG_DFL) // shells need default SIGCHLD for job control
+		signals_default()
 		setenv("TERM", "xterm-256color", 1)
 		setenv("COLORTERM", "truecolor", 1)
 		setenv("TERM_PROGRAM", "kuraokami", 1)
@@ -82,13 +85,26 @@ pty_spawn :: proc(t: ^Term, cwd: string, argv_s: []string, env: [][2]string = ni
 		unsetenv("TERMINFO")
 		for e in env_c do setenv(e[0], e[1], 1)
 		if cwd_c != nil do chdir(cwd_c)
-		execvp(argv[0], &argv[0])
+		execvp(argv[0], raw_data(argv))
 		_exit(127)
 	}
 	cloexec(fd)
 	t.pty = {fd, pid}
 	return true
 }
+
+// A command for `ctl run`. Exited children are reaped by the kernel (platform_init), so a shell around it tells
+// the exit code, the way shell integration does. It has the caller's PATH, ours may know less.
+run_argv :: proc(path: string, args: []string) -> []string {
+	SCRIPT :: `[ -n "$1" ] && export PATH="$1"; shift; trap : INT QUIT; printf '\033]133;C\007'; "$@"; printf '\033]133;D;%d\007' "$?"`
+	out := make([dynamic]string, context.temp_allocator)
+	append(&out, "/bin/sh", "-c", SCRIPT, "sh", path)
+	append(&out, ..args)
+	return out[:]
+}
+
+// How the command of run_argv ended. Caller holds t.mu.
+pty_exit_code :: proc(t: ^Term) -> (code: int, ended: bool) {return t.cmd_status, t.exited && t.cmd_end != {}}
 
 // Whether there is something to read (or the end) within `ms`.
 pty_wait :: proc(t: ^Term, ms: i32) -> bool {
@@ -171,11 +187,13 @@ pty_job_cwd :: proc(t: ^Term) -> string {
 // shell. Double fork: the middle child exits at once and is reaped here, the helper is adopted by init,
 // so finished helpers do not stay around as zombies for the life of the terminal.
 spawn_detached :: proc(args: []string) {
-	argv: [16]cstring
-	for a, i in args[:min(len(args), 15)] do argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
+	if len(args) == 0 do return
+	argv := make([]cstring, len(args) + 1, context.temp_allocator)
+	for a, i in args do argv[i] = strings.clone_to_cstring(a, context.temp_allocator)
 	pid := fork()
 	if pid == 0 {
-		if fork() == 0 do execvp(argv[0], &argv[0])
+		signals_default()
+		if fork() == 0 do execvp(argv[0], raw_data(argv))
 		_exit(0)
 	}
 	if pid > 0 {
@@ -270,6 +288,40 @@ quick_socket_path :: proc() -> string {
 	return fmt.tprintf("%s/kuraokami-quick.sock", dir)
 }
 
+// A socket at addr that nobody but us can connect to: file permissions count from the start.
+@(private = "file")
+listen_private :: proc(addr: ^posix.sockaddr_un, backlog: c.int) -> posix.FD {
+	_ = posix.unlink(cstring(raw_data(addr.sun_path[:]))) // left over from a crash
+	fd := posix.socket(.UNIX, .STREAM)
+	if fd < 0 do return -1
+	cloexec(i32(fd))
+	old := posix.umask({.IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH})
+	bound := posix.bind(fd, (^posix.sockaddr)(addr), size_of(addr^)) == .OK
+	posix.umask(old)
+	if bound && posix.listen(fd, backlog) == .OK do return fd
+	posix.close(fd)
+	return -1
+}
+
+// Without XDG_RUNTIME_DIR the sockets are in /tmp, where another user may have put one with our name.
+@(private = "file")
+connect_own :: proc(addr: ^posix.sockaddr_un) -> posix.FD {
+	st: posix.stat_t
+	if posix.lstat(cstring(raw_data(addr.sun_path[:])), &st) != .OK || (st.st_uid != posix.getuid() && posix.getuid() != 0) do return -1
+	fd := posix.socket(.UNIX, .STREAM)
+	if fd < 0 do return -1
+	if posix.connect(fd, (^posix.sockaddr)(addr), size_of(addr^)) == .OK do return fd
+	posix.close(fd)
+	return -1
+}
+
+// Waits for data (or the end) from a client. One that says nothing must not keep the others waiting.
+@(private = "file")
+client_ready :: proc(fd: posix.FD) -> bool {
+	p := posix.pollfd{fd = fd, events = {.IN}}
+	return posix.poll(&p, 1, 2000) > 0
+}
+
 quick_addr :: proc() -> (addr: posix.sockaddr_un, ok: bool) {
 	p := quick_socket_path()
 	if len(p) >= len(addr.sun_path) do return addr, false
@@ -282,10 +334,9 @@ quick_addr :: proc() -> (addr: posix.sockaddr_un, ok: bool) {
 quick_send_toggle :: proc() -> bool {
 	addr, ok := quick_addr()
 	if !ok do return false
-	fd := posix.socket(.UNIX, .STREAM)
+	fd := connect_own(&addr)
 	if fd < 0 do return false
 	defer posix.close(fd)
-	if posix.connect(fd, (^posix.sockaddr)(&addr), size_of(addr)) != .OK do return false
 	msg := fmt.tprintf("toggle %s\n", os.get_env("XDG_ACTIVATION_TOKEN", context.temp_allocator))
 	write(i32(fd), raw_data(msg), uint(len(msg)))
 	return true
@@ -295,22 +346,15 @@ quick_send_toggle :: proc() -> bool {
 quick_listen :: proc(on_toggle: proc(token: string)) -> bool {
 	addr, ok := quick_addr()
 	if !ok do return false
-	_ = posix.unlink(strings.clone_to_cstring(quick_socket_path(), context.temp_allocator)) // stale socket from a crash
-	fd := posix.socket(.UNIX, .STREAM)
+	fd := listen_private(&addr, 4)
 	if fd < 0 do return false
-	cloexec(i32(fd))
-	if posix.bind(fd, (^posix.sockaddr)(&addr), size_of(addr)) != .OK ||
-	   posix.listen(fd, 4) != .OK {
-		posix.close(fd)
-		return false
-	}
 	thread.create_and_start_with_poly_data2(fd, on_toggle, proc(fd: posix.FD, on_toggle: proc(token: string)) {
 			for {
 				c := posix.accept(fd, nil, nil)
-				if c >= 0 do cloexec(i32(c))
-				if c < 0 do continue
+				if c < 0 {time.sleep(100 * time.Millisecond); continue}
+				cloexec(i32(c))
 				buf: [1100]u8
-				n := read(i32(c), &buf[0], len(buf))
+				n := read(i32(c), &buf[0], len(buf)) if client_ready(c) else 0
 				posix.close(c)
 				if n > 0 do on_toggle(strings.trim_space(strings.trim_prefix(string(buf[:n]), "toggle")))
 			}
@@ -376,6 +420,7 @@ spawn_piped :: proc(args: []string) -> (out: posix.FD, child: i32, ok: bool) {
 	pid := fork()
 	if pid < 0 {posix.close(fds[0]); posix.close(fds[1]); return}
 	if pid == 0 {
+		signals_default()
 		posix.dup2(fds[1], 1)
 		posix.close(fds[0])
 		posix.close(fds[1])
@@ -413,29 +458,27 @@ ctl_serve :: proc(path: string) -> bool {
 	if len(path) >= len(addr.sun_path) do return false
 	addr.sun_family = .UNIX
 	for i in 0 ..< len(path) do addr.sun_path[i] = c.char(path[i])
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	_ = posix.unlink(cpath)
-	fd := posix.socket(.UNIX, .STREAM)
+	fd := listen_private(&addr, 8) // other users must not drive our panes
 	if fd < 0 do return false
-	cloexec(i32(fd))
-	if posix.bind(fd, (^posix.sockaddr)(&addr), size_of(addr)) != .OK || posix.listen(fd, 8) != .OK {
-		posix.close(fd)
-		return false
-	}
-	_ = posix.chmod(cpath, {.IRUSR, .IWUSR}) // owner only: other users must not drive our panes
 	thread.create_and_start_with_poly_data(fd, proc(fd: posix.FD) {
 		for {
 			conn := posix.accept(fd, nil, nil)
-			if conn >= 0 do cloexec(i32(conn))
-			if conn < 0 do continue
+			if conn < 0 {time.sleep(100 * time.Millisecond); continue} // out of descriptors: no busy loop
+			cloexec(i32(conn))
 			payload := make([dynamic]u8)
 			buf: [4096]u8
-			for len(payload) < 1 << 20 {
+			whole := false
+			for len(payload) < 1 << 20 && client_ready(conn) {
 				n := read(i32(conn), &buf[0], len(buf))
+				whole = n == 0
 				if n <= 0 do break
 				append(&payload, ..buf[:n])
 			}
-			ctl_enqueue(i32(conn), payload[:])
+			if whole do ctl_enqueue(i32(conn), payload[:])
+			else { 	// half a command must not run
+				ctl_write(i32(conn), "error: the request is too long or did not end\n")
+				posix.close(conn)
+			}
 			delete(payload)
 		}
 	}, self_cleanup = true)
@@ -462,10 +505,9 @@ ctl_request :: proc(path: string, args: []string) -> (reply: string, ok: bool) {
 	if len(path) >= len(addr.sun_path) do return
 	addr.sun_family = .UNIX
 	for i in 0 ..< len(path) do addr.sun_path[i] = c.char(path[i])
-	fd := posix.socket(.UNIX, .STREAM)
+	fd := connect_own(&addr)
 	if fd < 0 do return
 	defer posix.close(fd)
-	if posix.connect(fd, (^posix.sockaddr)(&addr), size_of(addr)) != .OK do return
 	msg := strings.join(args, "\x00", context.temp_allocator)
 	ctl_write(i32(fd), msg)
 	_ = posix.shutdown(fd, .WR)
@@ -509,6 +551,15 @@ tty_write :: proc(seq: string) -> bool {
 cloexec :: proc(fd: i32) {
 	FD_CLOEXEC :: 1
 	posix.fcntl(posix.FD(fd), .SETFD, c.int(FD_CLOEXEC))
+}
+
+// What tells this machine from others (dnd.odin); never leaves it as it is. "" when it has none.
+machine_id :: proc() -> string {
+	when ODIN_OS == .Darwin do return darwin_uuid()
+	else {
+		data, err := os.read_entire_file_from_path("/etc/machine-id", context.temp_allocator)
+		return string(data) if err == nil else ""
+	}
 }
 
 // Name in an OSC 7 URL: ours, or that of a machine whose directories mean nothing here.

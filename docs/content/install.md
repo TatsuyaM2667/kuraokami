@@ -173,7 +173,7 @@ kuraokami は、どの OS のビルドにも**その OS で使うものだけ**�
 |---|---|---|---|
 | C ライブラリ | `kb_text_shape.c`（単一ファイル） | `lib/kb_text_shape.a`（静的ライブラリ） | `-O2 -g0 -fPIC`。`-g0` は、zig cc が既定でデバッグ情報を付け、最終的なバイナリが約 600 KB 増えるのを防ぐため |
 | Odin | `src/*.odin`（1 パッケージ） | `kuraokami` | 1 つの翻訳単位として LLVM に渡す。パッケージ全体を見て最適化（関数のインライン化など）できる。リリースでは `-source-code-locations:filename` で、エラー表示用のソースの場所をファイル名だけにし、ビルドしたフォルダのパスを残さない |
-| リンク | 上の 2 つ + SDL3、FreeType、fontconfig、libc | 実行ファイル（約 2.6 MB） | SDL3 などは動的リンク |
+| リンク | 上の 2 つ + SDL3、FreeType、fontconfig、libc | 実行ファイル（約 3 MB） | SDL3 などは動的リンク |
 
 C ライブラリは、`kb_text_shape.h` が `.a` より新しいときだけ作り直します（`-nt`）。
 

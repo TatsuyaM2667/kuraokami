@@ -2,14 +2,16 @@
 [[ -f ~/.bashrc ]] && source ~/.bashrc
 [[ $- == *i* ]] || return 0
 _ko_precmd() {
-  local ret=$?
+  local ret=$? p=${PWD//\%/%25} t=${PWD/#"$HOME"/\~}
   [[ -n $_ko_running ]] && printf '\e]133;D;%s\a' "$ret"
   _ko_running=
-  printf '\e]7;file://%s%s\a' "$HOSTNAME" "${PWD// /%20}"
-  printf '\e]2;%s\a' "${PWD/#$HOME/~}"
+  p=${p// /%20}
+  printf '\e]7;file://%s%s\a' "$HOSTNAME" "${p//[[:cntrl:]]/_}"   # names may be anybody's: no control characters
+  printf '\e]2;%s\a' "${t//[[:cntrl:]]/}"
   printf '\e]133;A\a'
   _ko_rank   # j: rank this directory (defined below)
 }
+_ko_rank() { :; }
 _ko_arm() { _ko_armed=1; }
 # The first DEBUG trap after the prompt is the command line the user typed: report it as the title
 # (after PS0's 133;C) so kuraokami can recognize an agent. PROMPT_COMMAND's own commands are skipped:
@@ -28,19 +30,23 @@ else
   PROMPT_COMMAND="_ko_precmd${_ko_pc:+;$_ko_pc};_ko_arm"
   unset _ko_pc
 fi
-PS0='\[\e]133;C\a\]'"${PS0}"
+PS0='\e]133;C\a'"${PS0}"
 trap _ko_debug DEBUG
-if [[ ${KURAOKAMI_SHELL_PRESET:-1} == 1 ]]; then
-  shopt -s histappend checkwinsize globstar autocd 2>/dev/null
-  HISTSIZE=100000; HISTFILESIZE=100000; HISTCONTROL=ignoreboth:erasedups
-  bind '"\e[A": history-search-backward' 2>/dev/null
-  bind '"\e[B": history-search-forward' 2>/dev/null
-  bind 'set completion-ignore-case on' 2>/dev/null
-  bind 'set show-all-if-ambiguous on' 2>/dev/null
-  bind 'set colored-stats on' 2>/dev/null
-  for f in /usr/share/bash-completion/bash_completion /etc/bash_completion; do [[ -r $f ]] && { source "$f"; break; }; done
-  alias ls='ls --color=auto' ll='ls -lah' la='ls -A' grep='grep --color=auto'
-fi
+[[ ${KURAOKAMI_SHELL_PRESET:-1} == 1 ]] || return 0
+
+# ---------------- preset: what ~/.bashrc has defined already stays ----------------
+shopt -s histappend checkwinsize globstar autocd 2>/dev/null
+(( HISTSIZE >= 0 && HISTSIZE < 100000 )) && HISTSIZE=100000   # below 0: no limit
+(( HISTFILESIZE >= 0 && HISTFILESIZE < 100000 )) && HISTFILESIZE=100000
+: "${HISTCONTROL:=ignoreboth:erasedups}"
+bind '"\e[A": history-search-backward' 2>/dev/null
+bind '"\e[B": history-search-forward' 2>/dev/null
+bind 'set completion-ignore-case on' 2>/dev/null
+bind 'set show-all-if-ambiguous on' 2>/dev/null
+bind 'set colored-stats on' 2>/dev/null
+for _ko_f in /usr/share/bash-completion/bash_completion /etc/bash_completion; do [[ -r $_ko_f ]] && { source "$_ko_f"; break; }; done
+for _ko_f in ls='ls --color=auto' ll='ls -lah' la='ls -A' grep='grep --color=auto'; do alias "${_ko_f%%=*}" &>/dev/null || alias "$_ko_f"; done
+unset _ko_f
 
 # j: jump to frequently used directories (shares its list with the zsh preset)
 _ko_dirs=${XDG_DATA_HOME:-$HOME/.local/share}/kuraokami/dirs
@@ -52,7 +58,7 @@ _ko_rank() {
     awk -F'\t' '{ s[$2] += $1 } END { for (d in s) printf "%d\t%s\n", s[d], d }' | sort -rn | head -500 > "$_ko_dirs.$$" &&
     mv -f "$_ko_dirs.$$" "$_ko_dirs"
 }
-j() {
+type -t j >/dev/null || j() {
   [[ $# -eq 0 ]] && { sort -rn "$_ko_dirs" 2>/dev/null | head -20; return; }
   local q n d; q=$(printf '%s' "$*" | tr '[:upper:]' '[:lower:]')
   while IFS=$'\t' read -r n d; do
@@ -62,7 +68,7 @@ j() {
 }
 
 # "did you mean" for unknown commands (same first two letters, similar length)
-command_not_found_handle() {
+declare -F command_not_found_handle >/dev/null || command_not_found_handle() {
   echo "bash: $1: command not found" >&2
   local c; c=$(compgen -c -- "${1:0:2}" 2>/dev/null | awk -v n=${#1} 'length($0) >= n-1 && length($0) <= n+1' | sort -u | head -5 | paste -sd, -)
   [[ -n $c ]] && echo "  もしかして: ${c//,/, }" >&2

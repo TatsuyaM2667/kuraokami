@@ -72,9 +72,9 @@ wl_globals :: proc(display: rawptr, listener: ^[2]rawptr) -> (queue, registry: r
 	return q, r
 }
 
-wl_bind :: proc(registry: rawptr, name: u32, i: ^Wl_Interface) -> rawptr {
-	a := [4]Wl_Argument{{u = name}, {s = i.name}, {u = 1}, {o = nil}}
-	return wl.wl_proxy_marshal_array_flags(registry, 0, i, 1, 0, &a[0])
+wl_bind :: proc(registry: rawptr, name: u32, i: ^Wl_Interface, version: u32 = 1) -> rawptr {
+	a := [4]Wl_Argument{{u = name}, {s = i.name}, {u = version}, {o = nil}}
+	return wl.wl_proxy_marshal_array_flags(registry, 0, i, version, 0, &a[0])
 }
 
 wl_no_event :: proc "c" (data, registry: rawptr, name: u32) {}

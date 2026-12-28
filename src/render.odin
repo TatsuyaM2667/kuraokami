@@ -628,20 +628,41 @@ draw_images :: proc(t: ^Term, s: ^Snap, r: Rect, neg: bool, idx: map[u64]int, ph
 			from := phs[virt] or_continue
 			x0, y0 = from.x + f32(col) * cw, from.y + f32(row) * ch
 		}
-		quad(
-			&ren.ov,
-			x0,
-			y0,
-			x0 + f32(p.cols) * cw,
-			y0 + f32(p.rows) * ch,
-			{255, 255, 255, 255},
-			2,
-			0,
-			0,
-			1,
-			1,
-		)
-		flush(&ren.ov, image_texture(img))
+		src := source_rect(img.w, img.h, p.src) or_continue // sent again, now smaller
+		x0, y0 = x0 + p.off.x * cw, y0 + p.off.y * ch
+		image_quad(&ren.ov, {x0, y0, x0 + f32(p.cols) * cw * p.fill.x, y0 + f32(p.rows) * ch * p.fill.y}, src, {img.w, img.h}, p.sample)
+		image_flush(&ren.ov, img, p.sample)
+	}
+}
+
+image_quad :: proc(list: ^[dynamic]Vertex, dst: [4]f32, src: [4]int, size: [2]int, sample: Sampling) {
+	w, h := f32(size.x), f32(size.y)
+	u0, v0 := f32(src.x) / w, f32(src.y) / h
+	u1, v1 := f32(src.x + src[2]) / w, f32(src.y + src[3]) / h
+	white := [4]u8{255, 255, 255, 255}
+	if sample != .Linear_Inside || (src[2] == size.x && src[3] == size.y) {
+		quad(list, dst[0], dst[1], dst[2], dst[3], white, 2, u0, v0, u1, v1)
+		return
+	}
+	// The outer half pixel all around keeps the color of the edge, so nothing is blended in from outside.
+	du, dv := 0.5 / w, 0.5 / h
+	dx, dy := (dst[2] - dst[0]) / f32(src[2]) / 2, (dst[3] - dst[1]) / f32(src[3]) / 2
+	xs, us := [4]f32{dst[0], dst[0] + dx, dst[2] - dx, dst[2]}, [4]f32{u0 + du, u0 + du, u1 - du, u1 - du}
+	ys, vs := [4]f32{dst[1], dst[1] + dy, dst[3] - dy, dst[3]}, [4]f32{v0 + dv, v0 + dv, v1 - dv, v1 - dv}
+	for j in 0 ..< 3 do for i in 0 ..< 3 do quad(list, xs[i], ys[j], xs[i + 1], ys[j + 1], white, 2, us[i], vs[j], us[i + 1], vs[j + 1])
+}
+
+image_flush :: proc(list: ^[dynamic]Vertex, img: ^Image, sample: Sampling) {
+	tex := image_texture(img)
+	if sample == .Nearest {
+		gl.BindTexture(gl.TEXTURE_2D, tex)
+		gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+		gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+	}
+	flush(list, tex)
+	if sample == .Nearest { 	// other placements of the image are smooth
+		gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+		gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
 	}
 }
 
@@ -657,13 +678,13 @@ draw_placeholders :: proc(t: ^Term, phs: []Ph_Draw) {
 	for d in phs {
 		img, ok := t.gfx.images[d.p.img]
 		if !ok || !img.virt do continue
-		if cur != nil && img != cur do flush(&ren.ov, image_texture(cur))
+		if cur != nil && img != cur do image_flush(&ren.ov, cur, cur.vsample)
 		cur = img
 		dst, uv, vis := placeholder_slice(img.w, img.h, img.vcols, img.vrows, d.p.row, d.p.col, cw, ch)
 		if !vis do continue
 		quad(&ren.ov, d.x + dst[0], d.y + dst[1], d.x + dst[2], d.y + dst[3], {255, 255, 255, 255}, 2, uv[0], uv[1], uv[2], uv[3])
 	}
-	if cur != nil do flush(&ren.ov, image_texture(cur))
+	if cur != nil do image_flush(&ren.ov, cur, cur.vsample)
 }
 
 Draw_Opts :: struct {

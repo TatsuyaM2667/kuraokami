@@ -108,6 +108,18 @@ IME で変換している間、kuraokami は SDL から `TEXT_EDITING`（変換�
 
 kuraokami は `SDL_HINT_IME_IMPLEMENTED_UI = composition` を設定し、「変換中の文字列は自分で描く、候補の一覧は IME に任せる」と SDL に伝えています。こうすると、fcitx5 や IBus の候補ウィンドウが、ターミナルのカーソルのすぐ下に出ます。
 
+### プログラムから IME を切る
+
+vim のノーマルモードのように、キーを文字ではなく命令として使うプログラムでは、日本語入力がオンのままだとキーが IME に取られます。プログラムは `CSI ? 737769 l` で、自分のペインだけ IME を切れます。`CSI ? 737769 h` で戻ります。
+
+```vim title="Neovim の例（init.vim）"
+autocmd ModeChanged *:[nvV\x16]* call chansend(v:stderr, "\x1b[?737769l")
+autocmd ModeChanged *:[iRct]*    call chansend(v:stderr, "\x1b[?737769h")
+```
+
+- 効くのは、そのペインにフォーカスがある間だけです。検索やコマンドパレットの入力欄では、いつも IME を使えます
+- プログラムが戻し忘れても、次のプロンプトが出たときに戻ります（シェル統合が必要）
+
 > [!NOTE]
 > Wayland では `text-input-v3`、X11 では XIM か IBus / fcitx の D-Bus 経由で IME とやり取りします。どちらも SDL3 が処理しています。fcitx5 なら `XMODIFIERS=@im=fcitx` などの環境変数が通常どおり必要です。
 

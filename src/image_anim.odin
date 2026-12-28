@@ -299,7 +299,7 @@ gfx_prune :: proc(g: ^Graphics) {
 // a=q,e=ACTION: answers with the keys of the query that mean something for that action. Does nothing else.
 kitty_features :: proc(t: ^Term, k: ^Kitty_Ctrl, ctrl: string) {
 	LOAD :: "ftsvSOo"
-	PLACE :: "pcrCUzPQHV"
+	PLACE :: "pcrCUzPQHVxywhXYk"
 	keys: string
 	switch k.e {
 	case 't', 'q': keys = LOAD
@@ -322,8 +322,9 @@ kitty_features :: proc(t: ^Term, k: ^Kitty_Ctrl, ctrl: string) {
 			case 'o': ok = v == "z"
 			case 'd': ok = len(v) == 1 && strings.index_byte("AiIcCzZfFnN", v[0]) >= 0
 			case 'f': ok = v == "24" || v == "100"
+			case 'k': ok = v == "1" || v == "2"
 			case 'C', 'U', 'X': ok = v == "1"
-				if kv[0] == 'X' && k.e == 'c' do ok = kitty_number(v)
+				if kv[0] == 'X' && k.e != 'f' do ok = kitty_number(v)
 			case: ok = kitty_number(v)
 			}
 			if ok do fmt.sbprintf(&b, ",%s", kv)

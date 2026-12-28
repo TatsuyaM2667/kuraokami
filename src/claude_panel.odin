@@ -1384,6 +1384,10 @@ claude_status_cli :: proc(args: []string) -> int {
 status_install :: proc(home, command, agent: string) -> int {
 	path := fmt.tprintf("%s/settings.json", home)
 	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
+	if rerr != nil && os.exists(path) {
+		fmt.eprintfln("kuraokami: could not read %s", path)
+		return 1
+	}
 	text := string(data) if rerr == nil else "{}"
 	v, jerr := json.parse_string(text, allocator = context.temp_allocator)
 	o, ok := v.(json.Object)
@@ -1408,9 +1412,9 @@ status_install :: proc(home, command, agent: string) -> int {
 	brace := strings.index_byte(text, '{')
 	out := fmt.tprintf("%s\n  %s%s%s", text[:brace + 1], entry, "," if len(o) > 0 else "\n", text[brace + 1:])
 	_ = os.make_directory_all(home)
-	if rerr == nil do _ = os.write_entire_file(fmt.tprintf("%s.kuraokami-backup", path), data)
-	tmp := fmt.tprintf("%s.kuraokami-tmp", path)
-	if os.write_entire_file(tmp, transmute([]u8)out) != nil || os.rename(tmp, path) != nil {
+	// The file may hold keys (`env`): nobody else may read the copy, either.
+	if rerr == nil do _ = os.write_entire_file(fmt.tprintf("%s.kuraokami-backup", path), data, {.Read_User, .Write_User})
+	if !file_replace(path, out) {
 		fmt.eprintfln("kuraokami: could not write %s", path)
 		return 1
 	}

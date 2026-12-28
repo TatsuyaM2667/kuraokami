@@ -59,6 +59,7 @@ kuraokami はこれらをすべて Odin で書いており、外部ライブラ�
 | writer（ペインごと） | 書き込みキューを PTY に流す | 条件変数 |
 | ctl | `kuraokami ctl` の接続を受け付けて UI に渡す | `accept()` |
 | 設定監視 | 設定ファイルの変更を UI に知らせる | `read(inotify)` |
+| ドラッグ＆ドロップ（その間だけ） | 落とされたファイルを読んでプログラムに渡す / 外へのドラッグの相手とやり取りする | セマフォ / `poll()` |
 
 すべてのスレッドが**ブロッキング呼び出しで眠る**ので、何も起きていなければ CPU 使用率は 0 です。
 
@@ -232,6 +233,16 @@ UI:      イベントを受ける → store(pending, false) → … → lock(mu)
 | `activation.odin` / `activation_linux.odin` | フォーカスの受け渡し（OSC 5524）の判定 / Wayland との通信 |
 | `wayland_linux.odin` / `blur_linux.odin` | SDL にない Wayland の機能を呼ぶ共通部分 / 背景のぼかし |
 | `xtgettcap.odin` | 端末の機能の問い合わせ（XTGETTCAP）への応答 |
+| `dnd.odin` | ドラッグ＆ドロップ（OSC 72）: 落とされたものを渡す、外へ出すものを受け取る、別のマシンのファイルの転送 |
+| `drag_linux.odin` / `drag_other.odin` | 外へのドラッグを Wayland に出す / ほかの OS（なし） |
+| `background.odin` | 背景画像 |
+| `season.odin` | 季節の ASCII アニメーション |
+| `agent_icon.odin` | エージェントのロゴ |
+| `pane_info.odin` / `ports_linux.odin` | サイドバーに出すブランチと未読の通知 / 待ち受けているポート |
+| `container.odin` | コンテナの中のペインから開いたペインを、同じコンテナに入れる |
+| `events.odin` | フォルダが変わったときなどに、決めたプログラムを動かす（`event-command`） |
+| `settings.odin` | 設定とキー割り当ての編集画面。設定ファイルの安全な書き換え |
+| `touch.odin` | タッチ画面 |
 | `platform_unix.odin` / `platform_windows.odin` | PTY（forkpty / ConPTY）、ソケットと名前付きパイプ、通知 |
 | `platform_darwin.odin` | macOS だけの処理（作業フォルダ、言語） |
 | `cli.odin` | `kuraokami ctl` と `agent-state` の、シェル側の処理 |
@@ -241,7 +252,7 @@ UI:      イベントを受ける → store(pending, false) → … → lock(mu)
 | `image_compat.odin` | 画像ライブラリの差を吸収する小さな関数 |
 | `placeholder.odin` | Kitty の Unicode プレースホルダ（`U+10EEEE` のセル）の解読と、セルに描く画像の範囲の計算 |
 | `cell_store.odin` | 行を空白で埋めるループ（AVX2 版と標準版を起動時に選ぶ） |
-| `term_test.odin` | テスト |
+| `*_test.odin` | テスト |
 | `bench_test.odin` | パーサのベンチマーク（`-define:BENCH=true` のときだけ動く） |
 
 全体で約 23,800 行（うちテストが約 2,900 行）です。

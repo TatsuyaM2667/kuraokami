@@ -104,6 +104,7 @@ visibility_report :: proc(t: ^Term) -> string {return "\x1b[?999;2n" if t.unseen
 
 // Every turn of the main loop: which panes can be seen, and what is on the other end of them.
 panes_tick :: proc() {
+	ime_update()
 	flags := sdl.GetWindowFlags(app.window)
 	covered := app.quick_hidden || .OCCLUDED in flags || .MINIMIZED in flags || .HIDDEN in flags
 	app.event_wait = max(f64)

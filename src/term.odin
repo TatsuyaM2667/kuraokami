@@ -262,6 +262,9 @@ Term :: struct {
 	cmd_status:                                                                                                 int,
 	size_notify:                                                                                                bool, // mode 2048: tell the program when the size changes
 	size_told:                                                                                                  [4]int, // the last report
+	ime_off:                                                                                                    bool, // mode 737769 reset: keys go to the program, not to the input method
+	modes_saved:                                                                                                map[int]bool, // CSI ? Pm s
+	dnd:                                                                                                        ^Dnd, // OSC 72, made when a program uses it
 	pointers:                                                                                                   [2][POINTER_STACK]u8, // OSC 22, main and alternate screen: index into POINTERS + 1, 0 = the usual shape
 	pointer_depth:                                                                                              [2]int,
 	cmd_running:                                                                                                bool,
@@ -337,6 +340,8 @@ term_destroy :: proc(t: ^Term) {
 	delete(t.uris)
 	delete(t.links)
 	delete(t.link_ids)
+	delete(t.modes_saved)
+	dnd_free(t)
 	for s in t.clusters do delete(s)
 	delete(t.clusters)
 	delete(t.cluster_ids)
@@ -1040,6 +1045,9 @@ put_cell :: proc(t: ^Term, ch: rune, w: int) {
 
 // ---------- parser ----------
 
+PARAM_MAX :: 99999 // counts: a program asking for more must not keep the parser busy
+PARAM_MAX_PRIVATE :: 9999999 // mode numbers
+
 // CSI parameter bytes (digits and ';') from data[j:] into t.params; returns where they stop.
 csi_params :: #force_inline proc(t: ^Term, data: []u8, j: int) -> int #no_bounds_check { // j < len(data); 1 <= nparams <= len(params)
 	if j < 0 do return j
@@ -1049,7 +1057,7 @@ csi_params :: #force_inline proc(t: ^Term, data: []u8, j: int) -> int #no_bounds
 		if c >= '0' && c <= '9' {
 			if t.nparams == 0 do t.nparams = 1
 			p := &t.params[t.nparams - 1]
-			p^ = min(p^ * 10 + int(c - '0'), 99999)
+			p^ = min(p^ * 10 + int(c - '0'), PARAM_MAX if t.priv != '?' else PARAM_MAX_PRIVATE)
 		} else if c == ';' {
 			if t.nparams == 0 do t.nparams = 1
 			if t.nparams < len(t.params) {t.params[t.nparams] = 0; t.sub[t.nparams] = false; t.nparams += 1}
@@ -1141,7 +1149,7 @@ term_feed :: proc(t: ^Term, data: []u8) {
 			case '0' ..= '9':
 				if t.nparams == 0 do t.nparams = 1
 				p := &t.params[t.nparams - 1]
-				p^ = min(p^ * 10 + int(b - '0'), 99999)
+				p^ = min(p^ * 10 + int(b - '0'), PARAM_MAX if t.priv != '?' else PARAM_MAX_PRIVATE)
 			case ';', ':':
 				if t.nparams == 0 do t.nparams = 1
 				if t.nparams < len(t.params) {
@@ -1273,7 +1281,9 @@ full_reset :: proc(t: ^Term) {
 	t.progress, t.color_notify = {}, false
 	cursors_clear(t)
 	t.cursors_fg, t.cursors_bg, t.vis_notify, t.paste_mime = {}, {}, false, false
-	t.size_notify, t.graphemes, t.pointer_depth = false, false, {}
+	t.size_notify, t.graphemes, t.pointer_depth, t.ime_off = false, false, {}, false
+	clear(&t.modes_saved)
+	dnd_reset(t)
 	t.cx, t.cy = 0, 0
 	t.top, t.bot = 0, t.rows - 1
 	t.app_cursor, t.app_keypad, t.bracketed, t.focus_events, t.mouse_sgr =
@@ -1387,39 +1397,15 @@ csi_dispatch :: proc(t: ^Term, b: u8) {
 			for i in 0 ..< max(t.nparams, 1) do set_mode_private(t, t.params[i], b == 'h')
 		case 'p':
 			if t.inter == '$' {
-				mode := t.params[0]
-				st := 0
-				switch mode {
-				case 1:
-					st = 1 if t.app_cursor else 2
-				case 7:
-					st = 1 if t.autowrap else 2
-				case 25:
-					st = 2 if t.cursor_hidden else 1
-				case 1000, 1002, 1003:
-					st = 1 if t.mouse_mode == mode else 2
-				case 1004:
-					st = 1 if t.focus_events else 2
-				case 1006:
-					st = 1 if t.mouse_sgr else 2
-				case 1049, 47, 1047:
-					st = 1 if t.use_alt else 2
-				case 2004:
-					st = 1 if t.bracketed else 2
-				case 2026:
-					st = 1 if t.sync_output else 2
-				case 2027:
-					st = 1 if t.graphemes else 2
-				case 2031:
-					st = 1 if t.color_notify else 2
-				case 2033:
-					st = 1 if t.vis_notify else 2
-				case 2048:
-					st = 1 if t.size_notify else 2
-				case 5522:
-					st = 1 if t.paste_mime else 2
-				}
-				reply(t, fmt.tprintf("\x1b[?%d;%d$y", mode, st))
+				on, known := mode_private(t, t.params[0])
+				reply(t, fmt.tprintf("\x1b[?%d;%d$y", t.params[0], 0 if !known else 1 if on else 2))
+			}
+		case 's': // XTSAVE and XTRESTORE
+			for m in t.params[:t.nparams] do if on, known := mode_private(t, m); known do t.modes_saved[m] = on
+		case 'r':
+			// Off first: of the mouse modes only one can be on, and switching off another one ends it.
+			for want in ([2]bool{false, true}) do for m in t.params[:t.nparams] do if on, saved := t.modes_saved[m]; saved && on == want {
+				if now, _ := mode_private(t, m); now != on do set_mode_private(t, m, on)
 			}
 		case 'n':
 			if t.params[0] == 996 do reply(t, color_scheme_report(t)) // "are you light or dark?"
@@ -1605,6 +1591,30 @@ scroll_up_region :: proc(t: ^Term, n: int) {
 	scroll_up(t, n)
 }
 
+mode_private :: proc(t: ^Term, m: int) -> (on, known: bool) {
+	switch m {
+	case 1: return t.app_cursor, true
+	case 5: return t.reverse, true
+	case 6: return t.origin, true
+	case 7: return t.autowrap, true
+	case 25: return !t.cursor_hidden, true
+	case 1000, 1002, 1003: return t.mouse_mode == m, true
+	case 1004: return t.focus_events, true
+	case 1006: return t.mouse_sgr, true
+	case 1007: return t.alt_scroll, true
+	case 47, 1047, 1049: return t.use_alt, true
+	case 2004: return t.bracketed, true
+	case 2026: return t.sync_output, true
+	case 2027: return t.graphemes, true
+	case 2031: return t.color_notify, true
+	case 2033: return t.vis_notify, true
+	case 2048: return t.size_notify, true
+	case 5522: return t.paste_mime, true
+	case 737769: return !t.ime_off, true
+	}
+	return
+}
+
 set_mode_private :: proc(t: ^Term, m: int, on: bool) {
 	switch m {
 	case 1:
@@ -1633,6 +1643,8 @@ set_mode_private :: proc(t: ^Term, m: int, on: bool) {
 	case 2004:
 		t.bracketed = on
 		if on && t.typed != "" {reply(t, t.typed); delete(t.typed); t.typed = ""}
+	case 737769:
+		t.ime_off = !on
 	case 2027:
 		t.graphemes = on
 	case 2031:
@@ -1870,6 +1882,8 @@ osc_dispatch :: proc(t: ^Term) {
 		agent_attention(t)
 	case 22:
 		pointer_command(t, rest)
+	case 72:
+		dnd_command(t, rest)
 	case 7700:
 		agent_explicit(t, rest) // kuraokami agent protocol: OSC 7700 ; state [; detail]
 	case 10, 11, 12:
@@ -1919,7 +1933,10 @@ osc_dispatch :: proc(t: ^Term) {
 			// A prompt means no full-screen program runs: undo what a crashed one left on (clicks would
 			// type escape codes into the shell, the cursor would stay hidden). Modes shells set themselves
 			// after the prompt (bracketed paste, cursor keys, focus, kitty keyboard) are left alone.
-			if !t.use_alt do t.mouse_mode, t.cursor_hidden, t.size_notify, t.pointer_depth[0] = 0, false, false, 0
+			if !t.use_alt {
+				t.mouse_mode, t.cursor_hidden, t.size_notify, t.pointer_depth[0], t.ime_off = 0, false, false, 0, false
+				dnd_reset(t)
+			}
 		} else if strings.has_prefix(rest, "C") {
 			agent_on_command_start(t)
 			t.cmd_start = time.tick_now()

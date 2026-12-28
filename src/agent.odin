@@ -15,6 +15,7 @@ import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:thread"
 import "core:time"
 import "core:path/filepath"
 import sdl "vendor:sdl3"
@@ -272,7 +273,8 @@ agent_tick :: proc() -> i32 {
 	live := cp.term != nil && cp.term.agent.shown == .Working // the panel follows its numbers
 	if working && tabbar_visible() {app.redraw = true; return 250 if live else 500}
 	if live do return 250
-	return 1000 if active > 0 || len(app.ctl_waits) > 0 else -1
+	for w in app.ctl_waits do if w.deadline != 0 do return 1000
+	return 1000 if active > 0 else -1
 }
 
 // Firefox-style vertical bar: expanded (name, state, folder, time) or collapsed to an icon rail
@@ -439,14 +441,16 @@ focus_pane :: proc(tab: int, n: ^Node) {
 
 Ctl_Req :: struct {
 	fd:   i32,
-	args: []string,
+	args: []string, // parts of data
+	data: string,
 }
 
 Ctl_Wait :: struct {
 	fd:       i32,
 	pane:     int,
 	want:     Agent_State,
-	deadline: f64,
+	run:      bool, // `run`: until the pane is over
+	deadline: f64, // 0: none
 }
 
 ctl_mu: sync.Mutex
@@ -454,9 +458,9 @@ ctl_queue: [dynamic]Ctl_Req
 
 // Called on the socket thread: hand the request to the UI thread.
 ctl_enqueue :: proc(fd: i32, payload: []u8) {
-	args := strings.split(string(payload), "\x00")
+	data := strings.clone(string(payload)) // the caller frees its own at once
 	sync.mutex_lock(&ctl_mu)
-	append(&ctl_queue, Ctl_Req{fd, args})
+	append(&ctl_queue, Ctl_Req{fd, strings.split(data, "\x00"), data})
 	sync.mutex_unlock(&ctl_mu)
 	push_wake()
 }
@@ -498,7 +502,7 @@ ctl_process :: proc() {
 	reqs := ctl_queue
 	ctl_queue = {}
 	sync.mutex_unlock(&ctl_mu)
-	defer {for r in reqs do delete(r.args); delete(reqs)}
+	defer {for r in reqs {delete(r.args); delete(r.data)}; delete(reqs)}
 	for r in reqs {
 		reply, keep := ctl_handle(r)
 		if keep do continue // `wait`: answered later by ctl_check_waits
@@ -506,9 +510,14 @@ ctl_process :: proc() {
 	}
 }
 
+// The client may be slow to read, or stopped: a long answer is written by a thread of its own.
 ctl_reply :: proc(fd: i32, s: string) {
-	ctl_write(fd, s)
-	ctl_close(fd)
+	if len(s) <= 1 << 14 {ctl_write(fd, s); ctl_close(fd); return} // fits in the socket's buffer
+	thread.create_and_start_with_poly_data2(fd, strings.clone(s), proc(fd: i32, s: string) {
+		ctl_write(fd, s)
+		ctl_close(fd)
+		delete(s)
+	}, self_cleanup = true)
 }
 
 USAGE_CTL :: `usage: kuraokami ctl <command>
@@ -519,6 +528,9 @@ USAGE_CTL :: `usage: kuraokami ctl <command>
   submit <id> <text>         paste text and press Enter
   output <id>                output of the last command in a pane (needs shell integration)
   worktree <branch> [agent]  new tab with a git worktree on a new branch and an agent in it; prints its id
+  run [--right|--down|--tab] [--timeout=secs] <command...>
+                             run a command in a new pane, wait for its end, print what it printed and
+                             leave with its exit code (124: timeout, 125: it could not run or was closed)
   new-tab [command...]       open a tab (optionally running a command); prints its id
   focus <id>                 switch to a pane
   split <id> right|down [command...]   split a pane (optionally running a command); prints the new id
@@ -597,9 +609,8 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		text := strings.join(a[2:], " ", context.temp_allocator)
 		t := n.term
 		if a[0] == "submit" {
-			// Paste as a paste (so multi-line text stays one message), then press Enter.
-			if t.bracketed do pty_write(t, transmute([]u8)fmt.tprintf("\x1b[200~%s\x1b[201~", text))
-			else do pty_write(t, transmute([]u8)text)
+			// Paste as a paste (so multi-line text stays one message, and cannot end the paste), then press Enter.
+			pty_write(t, transmute([]u8)paste_bytes(t, text))
 			pty_write(t, transmute([]u8)string("\r"))
 		} else do pty_write(t, transmute([]u8)text)
 		agent_user_input(t)
@@ -611,6 +622,23 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		if t == nil do return "error: could not start\n", false
 		add_tab(t)
 		return fmt.tprintf("%d\n", t.pane_id), false
+	case "run": // pane id, directory, right|down|tab, seconds (0: no limit), PATH, command... (see ctl_client)
+		if len(a) < 7 do return "error: command required\n", false
+		id, _ := strconv.parse_int(a[1])
+		secs, _ := strconv.parse_f64(a[4])
+		from, tab := find_pane(id)
+		was := current_tab().focus.term.pane_id
+		argv := run_argv(a[5], a[6:])
+		t: ^Term
+		if from != nil && a[3] != "tab" do t = split_leaf(all_tabs()[tab], from, a[3] != "down", argv, a[2])
+		else if t = new_term(a[2], argv); t != nil do add_tab(t)
+		if t == nil do return "error: could not start\n", false
+		sync.mutex_lock(&t.mu)
+		if t.title == "" do t.title = strings.join(a[6:], " ")
+		sync.mutex_unlock(&t.mu)
+		if n, back := find_pane(was); n != nil do focus_pane(back, n) // whoever is typing goes on typing
+		append(&app.ctl_waits, Ctl_Wait{fd = r.fd, pane = t.pane_id, run = true, deadline = app.now + secs if secs > 0 else 0})
+		return "", true
 	case "focus":
 		n, tab, err := pane(a)
 		if n == nil do return err, false
@@ -655,10 +683,27 @@ ctl_handle :: proc(r: Ctl_Req) -> (string, bool) {
 		if want == .None do return "error: state must be working|blocked|idle|done\n", false
 		secs := 600.0
 		if len(a) >= 4 {if v, ok := strconv.parse_f64(a[3]); ok do secs = clamp(v, 0, 86400)}
-		append(&app.ctl_waits, Ctl_Wait{r.fd, n.term.pane_id, want, app.now + secs})
+		append(&app.ctl_waits, Ctl_Wait{fd = r.fd, pane = n.term.pane_id, want = want, deadline = app.now + secs})
 		return "", true
 	}
 	return fmt.tprintf("error: unknown command %q\n%s", a[0], USAGE_CTL), false
+}
+
+// A pane is about to go: answers the `run` that opened it with "exit <code>\n" and all of its text.
+ctl_run_over :: proc(t: ^Term) {
+	for i := len(app.ctl_waits) - 1; i >= 0; i -= 1 {
+		w := app.ctl_waits[i]
+		if !w.run || w.pane != t.pane_id do continue
+		unordered_remove(&app.ctl_waits, i)
+		sync.mutex_lock(&t.mu)
+		code, ended := pty_exit_code(t)
+		r := screen(t)
+		last := first_abs(t) + i64(r.count - t.rows + t.cy)
+		sync.mutex_unlock(&t.mu)
+		if !ended {ctl_reply(w.fd, "error: pane closed\n"); continue}
+		text := strings.trim_right(lines_text(t, Selection{active = true, a = {first_abs(t), 0}, b = {last, i64(t.cols - 1)}, term = t}), "\n")
+		ctl_reply(w.fd, fmt.tprintf("exit %d\n%s%s", code, text, "\n" if text != "" else ""))
+	}
 }
 
 ctl_check_waits :: proc(rows: []Agent_Row) {
@@ -669,6 +714,9 @@ ctl_check_waits :: proc(rows: []Agent_Row) {
 		if n != nil do for r in rows do if r.node == n do state = r.state
 		switch {
 		case n == nil: ctl_reply(w.fd, "error: pane closed\n")
+		case w.run:
+			if w.deadline == 0 || app.now <= w.deadline do continue
+			ctl_reply(w.fd, fmt.tprintf("error: timeout, pane %d is still running\n", w.pane))
 		case state == w.want: ctl_reply(w.fd, fmt.tprintf("%s\n", AGENT_STATE_NAMES[state]))
 		case app.now > w.deadline: ctl_reply(w.fd, fmt.tprintf("error: timeout (state %s)\n", AGENT_STATE_NAMES[state]))
 		case: continue

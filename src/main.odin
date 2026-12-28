@@ -124,6 +124,10 @@ App :: struct {
 	agent_hits:    [dynamic]Agent_Hit,
 	ctl_waits:     [dynamic]Ctl_Wait,
 	ctl_path:      string, // this instance's control socket
+	ime_paused:    bool, // a mode of ours reads keys (ime_update)
+	drop:          Drop_Over, // drag from another window over this one (dnd.odin)
+	press_term:    ^Term, // where the left button went down, while it is down
+	press_at:      [2]int,
 	quick:                                              bool, // running as the quick terminal (--quick)
 	quick_hidden:                                       bool,
 	tab_hover:                                          Tab_Hit,
@@ -395,8 +399,8 @@ split :: proc(vertical: bool) {
 }
 
 // Split `leaf` in two; the new pane (running argv, or the shell) gets the focus.
-split_leaf :: proc(tab: ^Tab, leaf: ^Node, vertical: bool, argv: []string = nil) -> ^Term {
-	t := new_term(shell_cwd(leaf.term), argv)
+split_leaf :: proc(tab: ^Tab, leaf: ^Node, vertical: bool, argv: []string = nil, cwd := "") -> ^Term {
+	t := new_term(cwd if cwd != "" else shell_cwd(leaf.term), argv)
 	if t == nil do return nil
 	old := new(Node)
 	old^ = leaf^
@@ -457,9 +461,11 @@ close_leaf :: proc(tab: ^Tab, leaf: ^Node) -> bool {
 	if app.hints.term == t do hints_close()
 	if app.copy.term == t do copy_close()
 	activation_forget(t)
+	dnd_forget(t)
 	if app.sb_drag == leaf do app.sb_drag = nil
 	if app.sticky.node == leaf do app.sticky = {}
 	event_close(leaf, "exit" if t.exited else "closed")
+	ctl_run_over(t)
 	delete(leaf.branch)
 	delete(leaf.cwd_told)
 	pty_close(t)
@@ -1573,7 +1579,13 @@ on_key :: proc(e: sdl.KeyboardEvent) {
 		return
 	}
 	s := key_bytes(focused(), e)
-	if s == "" do return // a character: on_text sends it
+	if s == "" { 	// a character: on_text sends it, but none comes while the input method is off
+		if r := typed_rune(e); r != 0 && !sdl.TextInputActive(app.window) && e.mod & (sdl.KMOD_CTRL | sdl.KMOD_GUI) == {} {
+			app.suppress_until = 0
+			on_text(fmt.tprint(r), e.timestamp)
+		}
+		return
+	}
 	others := broadcast_others() // before sending: it may end a mode
 	send(s)
 	for o in others {
@@ -1586,8 +1598,30 @@ on_key :: proc(e: sdl.KeyboardEvent) {
 }
 
 typed_rune :: proc(e: sdl.KeyboardEvent) -> rune {
-	k := sdl.GetKeyFromScancode(e.scancode, e.mod & (sdl.KMOD_SHIFT | sdl.KMOD_CAPS), false)
+	if r := keypad_rune(e.key, e.mod); r != 0 do return r
+	k := sdl.GetKeyFromScancode(e.scancode, e.mod & (sdl.KMOD_SHIFT | sdl.KMOD_CAPS | sdl.KMOD_MODE), false)
 	return rune(k) if k >= 32 && k < 0x40000000 && k != 127 else 0
+}
+
+keypad_rune :: proc(key: sdl.Keycode, mod: sdl.Keymod) -> rune {
+	switch key {
+	case sdl.K_KP_DIVIDE: return '/'
+	case sdl.K_KP_MULTIPLY: return '*'
+	case sdl.K_KP_MINUS: return '-'
+	case sdl.K_KP_PLUS: return '+'
+	case sdl.K_KP_EQUALS: return '='
+	case sdl.K_KP_1 ..= sdl.K_KP_9: if mod & sdl.KMOD_NUM != {} do return '1' + rune(key - sdl.K_KP_1)
+	case sdl.K_KP_0: if mod & sdl.KMOD_NUM != {} do return '0'
+	case sdl.K_KP_PERIOD: if mod & sdl.KMOD_NUM != {} do return '.'
+	}
+	return 0
+}
+
+// The keypad without NumLock moves the cursor: SDL still names the digit.
+keypad_nav :: proc(key: sdl.Keycode, mod: sdl.Keymod) -> sdl.Keycode {
+	if mod & sdl.KMOD_NUM != {} || key < sdl.K_KP_1 || key > sdl.K_KP_PERIOD do return key
+	nav := [?]sdl.Keycode{sdl.K_END, sdl.K_DOWN, sdl.K_PAGEDOWN, sdl.K_LEFT, key, sdl.K_RIGHT, sdl.K_HOME, sdl.K_UP, sdl.K_PAGEUP, sdl.K_INSERT, sdl.K_DELETE}
+	return nav[key - sdl.K_KP_1]
 }
 
 // What a key press sends to the program in `t`; "" for keys that arrive as text (and for modifiers).
@@ -1604,8 +1638,12 @@ key_bytes :: proc(t: ^Term, e: sdl.KeyboardEvent) -> string {
 		if s := kitty_encode(flags, e.key, mods_of(e.mod), 2 if e.repeat else 1, text); s != "" do return s
 		if is_modifier_key(e.key) do return ""
 	}
-	if s := special_key(t, e.key, e.mod); s != "" do return s
-	if e.mod & sdl.KMOD_CTRL == {} do return ""
+	if s := special_key(t, keypad_nav(e.key, e.mod), e.mod); s != "" do return s
+	if e.mod & sdl.KMOD_CTRL == {} {
+		// SDL sends no text while Alt is down, except on macOS, where Option types other letters.
+		when ODIN_OS != .Darwin do if e.mod & sdl.KMOD_ALT != {} && e.mod & (sdl.KMOD_GUI | sdl.KMOD_MODE) == {} do if r := typed_rune(e); r != 0 do return fmt.tprintf("\x1b%c", r)
+		return ""
+	}
 	b: int = -1
 	switch e.key {
 	case sdl.K_A ..= sdl.K_Z:
@@ -1852,6 +1890,7 @@ url_allowed :: proc(u: string) -> bool {
 
 on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	px, py := int(e.x * app.density), int(e.y * app.density)
+	if e.button == 1 && !e.down do dnd_release()
 	if !e.down && app.palette_press {app.palette_press = false; return}
 	if e.down && app.palette_on && palette_click(px, py) {app.palette_press = true; return}
 	if e.down && agent_sidebar_visible() && agent_sidebar_click(px, py) do return
@@ -1885,6 +1924,7 @@ on_mouse_button :: proc(e: sdl.MouseButtonEvent) {
 	if e.down && current_tab().focus != n do focus_node(n)
 	t := n.term
 	if e.down do t.pressed = app.now
+	if e.down && e.button == 1 do dnd_press(t, px, py)
 	x, y := cell_at(n, px, py)
 	mod := sdl.GetModState()
 	btn := 0 if e.button == 1 else 1 if e.button == 2 else 2
@@ -1973,6 +2013,7 @@ on_mouse_motion :: proc(e: sdl.MouseMotionEvent) {
 		} else if pane_at(px, py) != nil do pointer_update(px, py)
 		else do _ = sdl.SetCursor(app.cursor_default)
 	}
+	dnd_gesture(px, py, e.state)
 	leaf := current_tab().focus
 	t := leaf.term
 	if t.mouse_mode != 0 && sdl.GetModState() & sdl.KMOD_SHIFT == {} {
@@ -2072,15 +2113,17 @@ process_wake :: proc() {
 	if sync.atomic_exchange(&config_dirty, false) && config_file_mtime() != config_mtime do apply_config()
 	dead := make([dynamic]^Node, context.temp_allocator)
 	asks := make([dynamic]^Term, context.temp_allocator)
+	dnds := make([dynamic]^Term, context.temp_allocator)
 	Ctx :: struct {
 		dead:    ^[dynamic]^Node,
 		asks:    ^[dynamic]^Term,
+		dnds:    ^[dynamic]^Term,
 		visible: bool,
 		tab:     ^Tab,
 	}
 	for tab, ti in all_tabs() {
 		host := host_tab(tab)
-		ctx := Ctx{&dead, &asks, on_screen(ti), host}
+		ctx := Ctx{&dead, &asks, &dnds, on_screen(ti), host}
 		progress := host.progress
 		if host == tab do tab.progress = {}
 		defer if host.progress != progress do app.redraw = true
@@ -2093,6 +2136,7 @@ process_wake :: proc() {
 				defer sync.mutex_unlock(&t.mu)
 				if t.exited do append(ctx.dead, n)
 				if t.token_id != "" do append(ctx.asks, t)
+				if t.dnd != nil && t.dnd.ui do append(ctx.dnds, t)
 				if t.sel_stale {
 					t.sel_stale = false
 					if app.sel.term == t do app.sel = {}
@@ -2144,6 +2188,8 @@ process_wake :: proc() {
 		)
 	}
 	for t in asks do activation_serve(t)
+	for t in dnds do dnd_serve(t)
+	if !drag_active() do drag_icon(nil)
 	for n in dead do close_pane(n)
 	if app.running && len(app.tabs) > 0 {
 		t := focused()
@@ -2423,13 +2469,14 @@ handle_event :: proc(ev: ^sdl.Event) {
 		on_wheel(ev.wheel)
 	case .FINGER_DOWN, .FINGER_MOTION, .FINGER_UP, .FINGER_CANCELED:
 		if sdl.GetTouchDeviceType(ev.tfinger.touchID) == .DIRECT do touch_event(ev.tfinger) // no trackpads
+	case .DROP_POSITION:
+		drop_move(ev.drop.x, ev.drop.y)
 	case .DROP_FILE:
-		// Drag & drop a file: paste its shell-quoted path. Control characters (a newline in a
-		// crafted file name would run a command) are replaced.
-		p := strings.clone(string(ev.drop.data), context.temp_allocator)
-		pb := transmute([]u8)p
-		for &c in pb do if c < 0x20 || c == 0x7f do c = '?'
-		paste(fmt.tprintf("%s ", shell_quote(p)))
+		drop_add(string(ev.drop.data), "")
+	case .DROP_TEXT:
+		drop_add("", string(ev.drop.data))
+	case .DROP_COMPLETE:
+		drop_complete(ev.drop.timestamp)
 	}
 }
 

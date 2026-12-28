@@ -1,0 +1,5 @@
+# Cloudflare Pages. The hash is that of the inline script in index.html: change both together.
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'sha256-Fam4a6w+vsaZB0i1dKzGFUFGHUy6SKVecbjSg4HBkjQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://gitdiagram.com; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin

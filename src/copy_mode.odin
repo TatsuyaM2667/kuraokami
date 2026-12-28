@@ -254,7 +254,25 @@ mode_label :: proc() -> string {
 
 // Keys must arrive as keys while a mode is on: an active input method (Japanese) would swallow the letters.
 ime_pause :: proc(on: bool) {
+	app.ime_paused = on
+	ime_update()
+}
+
+// Turns the input method on or off: a mode of ours, or the program in the focused pane (CSI ? 737769 l).
+// Called with every turn of the main loop. While it is off no text events come: on_key makes the characters.
+ime_update :: proc() {
 	if app.window == nil do return
-	if on do _ = sdl.StopTextInput(app.window)
-	else do _ = sdl.StartTextInput(app.window)
+	want := !app.ime_paused
+	if want && !app.search_on && !app.palette_on && len(app.tabs) > 0 {
+		t := focused()
+		sync.mutex_lock(&t.mu)
+		want = !t.ime_off
+		sync.mutex_unlock(&t.mu)
+	}
+	if want == sdl.TextInputActive(app.window) do return
+	if want {_ = sdl.StartTextInput(app.window); return}
+	_ = sdl.StopTextInput(app.window)
+	delete(app.preedit)
+	app.preedit = ""
+	app.redraw = true
 }

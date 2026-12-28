@@ -6,9 +6,10 @@ zmodload zsh/parameter 2>/dev/null
 autoload -Uz add-zsh-hook add-zle-hook-widget
 
 # ---------------- shell integration (OSC 7 / 133 / title) ----------------
+# Names of directories are printed as they are (-r), without control characters: they may be anybody's.
 _ko_osc7() {
   local p=${PWD//\%/%25}; p=${p// /%20}
-  print -n "\e]7;file://${HOST}${p}\a"
+  print -rn -- $'\e]7;file://'"${HOST}${p//[[:cntrl:]]/_}"$'\a'
 }
 _ko_precmd() {
   local ret=$?
@@ -16,7 +17,7 @@ _ko_precmd() {
   if [[ -n $_ko_cmd_running ]]; then print -n "\e]133;D;${ret}\a"; fi
   _ko_cmd_running=
   _ko_osc7
-  print -Pn "\e]2;%~\a"
+  print -rn -- $'\e]2;'"${${(%):-%~}//[[:cntrl:]]/}"$'\a'
   print -n "\e]133;A\a"
 }
 _ko_preexec() {
@@ -138,7 +139,8 @@ _ko_chpwd_rank() {
   [[ -r $_ko_dirs ]] && while IFS=$'\t' read -r n d; do s[$d]=$n; done < $_ko_dirs
   s[$PWD]=$(( ${s[$PWD]:-0} + 1 ))
   mkdir -p ${_ko_dirs:h}
-  { for d in ${(k)s}; do print -r -- "${s[$d]}"$'\t'"$d"; done } | sort -rn | head -500 >| $_ko_dirs
+  { for d in ${(k)s}; do print -r -- "${s[$d]}"$'\t'"$d"; done } | sort -rn | head -500 >| $_ko_dirs.$$ &&
+    mv -f $_ko_dirs.$$ $_ko_dirs  # two shells may do this at once
 }
 add-zsh-hook chpwd _ko_chpwd_rank
 j() {

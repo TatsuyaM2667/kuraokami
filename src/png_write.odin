@@ -33,12 +33,14 @@ png_encode :: proc(
 	chunk(&out, "IHDR", ihdr[:])
 	stride := w * channels
 	raw := make([dynamic]u8, allocator)
+	defer delete(raw)
 	for i in 0 ..< h {
 		y := h - 1 - i if bottom_up else i
 		append(&raw, 0) // filter: none
 		append(&raw, ..px[y * stride:(y + 1) * stride])
 	}
 	z := make([dynamic]u8, allocator)
+	defer delete(z)
 	append(&z, 0x78, 0x01)
 	for i := 0; i < len(raw); i += 65535 {
 		n := min(65535, len(raw) - i)

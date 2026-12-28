@@ -17,18 +17,19 @@ CC="$ZIG cc -target x86_64-windows-gnu -O2 -g0 -ffunction-sections -fdata-sectio
 mkdir -p $B/obj
 
 fetch() { # fetch <url> <sha256> <file> <dir>
-	[ -d "$B/$4" ] && return
+	[ -f "$B/$3.done" ] && return
 	echo "downloading $3"
 	curl -fL --connect-timeout 10 --retry 5 -sS -o "$B/$3" "$1"
 	sum=$( (sha256sum "$B/$3" 2>/dev/null || shasum -a 256 "$B/$3") | cut -d' ' -f1)
 	[ "$sum" = "$2" ] || { echo "$3: wrong checksum $sum"; rm -f "$B/$3"; exit 1; }
 	case "$3" in *.zip) unzip -qo "$B/$3" -d $B ;; *) (cd $B && tar xf "$3") ;; esac
+	touch "$B/$3.done" # an extraction that was interrupted starts over
 }
 fetch "https://download.savannah.gnu.org/releases/freetype/freetype-$FT.tar.xz" $FT_SHA freetype-$FT.tar.xz freetype-$FT
 fetch "https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL3-devel-$SDL-VC.zip" $SDL_SHA SDL3-devel-$SDL-VC.zip SDL3-$SDL
 SDLDIR=$B/SDL3-$SDL/lib/x64
 
-if [ ! -f $B/obj/done-$FT ]; then
+if [ ! -f $B/obj/done-$FT ] || [ -n "$(find third_party/kbts/src -type f -newer $B/obj/done-$FT)" ]; then
 	echo "compiling FreeType $FT and kb_text_shape"
 	for f in base/ftsystem base/ftinit base/ftdebug base/ftbase base/ftbitmap base/ftmm truetype/truetype cff/cff \
 		sfnt/sfnt smooth/smooth autofit/autofit pshinter/pshinter psaux/psaux psnames/psnames gzip/ftgzip; do
